@@ -40,7 +40,36 @@ pub struct AgentSetting {
     pub choices: Vec<SettingChoice>,
 }
 
+impl SettingChoice {
+    /// The value `value`, shown as `name`.
+    pub fn new(value: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            value: value.into(),
+            name: name.into(),
+            description: None,
+        }
+    }
+}
+
 impl AgentSetting {
+    /// A setting `id` of `kind`, starting at `current`, known from outside a session,
+    /// such as the models a ChatGPT account offers.
+    pub fn new(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        kind: SettingKind,
+        current: impl Into<String>,
+        choices: Vec<SettingChoice>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            kind,
+            current: current.into(),
+            choices,
+        }
+    }
+
     /// The setting a session config option describes; `None` for on/off switches,
     /// which a review has no use for.
     pub(crate) fn from_option(option: &SessionConfigOption) -> Option<Self> {
@@ -205,16 +234,10 @@ impl SessionChoices {
         mut options: Vec<SessionConfigOption>,
     ) -> Result<Vec<SessionConfigOption>, agent_client_protocol::Error> {
         let mut wanted: Vec<(SettingKind, String)> = Vec::new();
-        if self.ask_before_commands {
-            let asking = setting_of(&options, SettingKind::Mode).and_then(|mode| {
-                ASKING_MODES
-                    .iter()
-                    .find(|value| mode.offers(value))
-                    .map(|value| value.to_string())
-            });
-            if let Some(value) = asking {
-                wanted.push((SettingKind::Mode, value));
-            }
+        if self.ask_before_commands
+            && let Some((id, value)) = asking_mode(&options)
+        {
+            options = apply_settings(connection, session_id, options, &[(id, value)]).await?;
         }
         wanted.extend(self.model.clone().map(|model| (SettingKind::Model, model)));
         wanted.extend(
@@ -234,6 +257,24 @@ impl SessionChoices {
         }
         Ok(options)
     }
+}
+
+/// The mode setting and value that make the agent ask before running commands. Agents
+/// can offer several mode-like settings, such as Codex's `fast-mode` before its `mode`,
+/// so every one is searched.
+fn asking_mode(options: &[SessionConfigOption]) -> Option<(String, String)> {
+    let modes: Vec<AgentSetting> = options
+        .iter()
+        .filter_map(AgentSetting::from_option)
+        .filter(|setting| setting.kind == SettingKind::Mode)
+        .collect();
+    ASKING_MODES.iter().find_map(|value| {
+        modes
+            .iter()
+            .find(|mode| mode.offers(value))
+            .filter(|mode| mode.current != *value)
+            .map(|mode| (mode.id.clone(), value.to_string()))
+    })
 }
 
 /// The first setting of `kind` among `options`.
@@ -261,6 +302,49 @@ pub(crate) fn agent_for(command_line: &str, env: &[(String, String)]) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn select(id: &str, current: &str, values: &[&str]) -> SessionConfigOption {
+        use agent_client_protocol::schema::v1::SessionConfigSelectOption;
+        SessionConfigOption::select(
+            id.to_string(),
+            id.to_string(),
+            current.to_string(),
+            values
+                .iter()
+                .map(|value| SessionConfigSelectOption::new(value.to_string(), value.to_string()))
+                .collect::<Vec<_>>(),
+        )
+        .category(SessionConfigOptionCategory::Mode)
+    }
+
+    #[test]
+    fn the_asking_mode_is_found_past_other_mode_settings() {
+        let codex = [
+            select("fast-mode", "off", &["off", "on"]),
+            select(
+                "mode",
+                "agent",
+                &["read-only", "workspace-write", "agent", "agent-full-access"],
+            ),
+            select("collaboration_mode", "default", &["default", "plan"]),
+        ];
+        assert_eq!(
+            asking_mode(&codex),
+            Some(("mode".to_string(), "read-only".to_string())),
+            "Codex asks in its read-only mode, not by toggling fast mode"
+        );
+        let claude = [select(
+            "mode",
+            "acceptEdits",
+            &["default", "acceptEdits", "plan"],
+        )];
+        assert_eq!(
+            asking_mode(&claude),
+            Some(("mode".to_string(), "default".to_string()))
+        );
+        let asking = [select("mode", "default", &["default", "plan"])];
+        assert_eq!(asking_mode(&asking), None, "already asking");
+    }
 
     #[test]
     fn options_without_a_category_are_named_by_id() {

@@ -1,4 +1,4 @@
-use acp_client::{Decision, PermissionPrompt};
+use acp_client::{Decision, PermissionPrompt, ToolKind};
 use app_state_ui::StoresExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -13,8 +13,9 @@ use gpui_kit::{
 use theme_ui::TypographyExt as _;
 
 /// Answers `prompt` without asking when the reviewer turned asking off, always allows
-/// its command in `repository`, or lets agents run commands that only read and this one
-/// does. Returns the prompt when the reviewer must decide.
+/// its command in `repository`, lets agents run commands that only read and this one
+/// does, or lets agents use read tools and this is one. Returns the prompt when the
+/// reviewer must decide.
 pub(crate) fn screen(
     prompt: PermissionPrompt,
     repository: &str,
@@ -26,7 +27,12 @@ pub(crate) fn screen(
         .is_some_and(|command| preferences.is_command_allowed(repository, command));
     let reads = preferences.allow_read_only_commands
         && prompt.command().is_some_and(crate::read_only::is_read_only);
-    if !preferences.ask_before_commands || remembered || reads {
+    // A prompt carrying a command is judged by the command, never by the kind the agent
+    // gave it: an agent could label `rm` a read.
+    let read_tool = preferences.allow_read_tools
+        && prompt.command().is_none()
+        && matches!(prompt.kind(), Some(ToolKind::Read | ToolKind::Search));
+    if !preferences.ask_before_commands || remembered || reads || read_tool {
         prompt.respond(if remembered {
             Decision::AllowAlways
         } else {

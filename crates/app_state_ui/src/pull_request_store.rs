@@ -6,15 +6,15 @@ use pr_cache::PullRequestCache;
 
 use github_api::{ApiError, DraftComment, PullRequestSource, Reply, ReviewSubmission};
 use gpui_kit::{App, AppContext as _, Context, EventEmitter, Task};
-use serde::{Serialize, de::DeserializeOwned};
 use pr_model::{
     CheckStatus, PullRequest, PullRequestKey, PullRequestState, RepoSlug, ReviewDecision,
     SavedFilter, Timestamp,
 };
 use review_model::{
-    Actor, AgentFinding, CheckRun, Comment, FindingState, LogLine, PullRequestDetail,
-    ReviewThread, ReviewVerdict, ReviewerState, TimelineItem,
+    Actor, AgentFinding, CheckRun, Comment, FindingState, LogLine, PullRequestDetail, ReviewThread,
+    ReviewVerdict, ReviewerState, TimelineItem,
 };
+use serde::{Serialize, de::DeserializeOwned};
 
 /// How often running checks are polled.
 const CHECK_POLL: Duration = Duration::from_secs(5);

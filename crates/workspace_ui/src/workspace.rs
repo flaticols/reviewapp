@@ -4,15 +4,14 @@ use app_state_ui::actions::{
     CloseWindow, FocusSearch, GoBack, OpenSettings, Quit, Refresh, ResetZoom, ZoomIn, ZoomOut,
 };
 use app_state_ui::{MergeQueueEvent, StoresExt as _};
-use chrome_ui::{AppStatusBar, AppTitleBar};
+use chrome_ui::{AppStatusBar, AppTitleBar, ReviewProgress};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
     IntoElement, KeyBinding, MouseButton, NavigationDirection, ParentElement as _, PinchEvent,
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    TestSupportExt as _, TouchPhase, Window, div,
-    prelude::FluentBuilder as _,
+    TestSupportExt as _, TouchPhase, Window, div, prelude::FluentBuilder as _,
 };
 use haptics_ui::Haptic;
 use pr_list_ui::{PullRequestList, PullRequestListEvent};
@@ -23,6 +22,20 @@ use settings_ui::{SettingsEvent, SettingsPageKind, SettingsView};
 use sign_in_ui::{SignInEvent, SignInView};
 
 const CONTEXT: &str = "Workspace";
+
+/// OpenAI's Sign in with ChatGPT guidelines ask for this once, after the first sign-in
+/// that enables plan use.
+fn open_chatgpt_welcome(window: &mut Window, cx: &mut App) {
+    use gpui_kit::component::dialog::DialogButtonProps;
+    window.open_alert_dialog(cx, |alert, _, _| {
+        alert
+            .title("You’re using your ChatGPT plan")
+            .description(
+                "Codex reviews in Switchfold now count toward your ChatGPT plan’s usage. Manage usage and this app’s limit in ChatGPT settings.",
+            )
+            .button_props(DialogButtonProps::default().ok_text("Got it"))
+    });
+}
 
 /// How much magnification a pinch adds up before the interface moves to its next size.
 /// Four steps span every size, so a full spread of the fingers crosses most of them.
@@ -113,6 +126,8 @@ pub struct Workspace {
     entity: gpui_kit::WeakEntity<Self>,
     /// Magnification of the pinch in progress that has not yet moved the interface a size.
     pinched: f32,
+    /// Agent runs the title bar's progress follows, by run.
+    run_observers: std::collections::HashMap<gpui_kit::EntityId, Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -122,8 +137,19 @@ impl Workspace {
         let pull_request_list = cx.new(|cx| PullRequestList::new(window, cx));
         let pull_requests = cx.stores().pull_requests().clone();
         let settings = cx.stores().settings().clone();
+        let chatgpt = cx.stores().chatgpt().clone();
         let observed = vec![
             cx.observe(&pull_requests, |_, _, cx| cx.notify()),
+            cx.observe_in(&chatgpt, window, |_, chatgpt, window, cx| {
+                let welcome = chatgpt.update(cx, |chatgpt, _| chatgpt.take_welcome());
+                let settings = cx.stores().settings().clone();
+                if welcome && !settings.read(cx).preferences().chatgpt_plan_welcomed {
+                    settings.update(cx, |settings, cx| {
+                        settings.update_preferences(cx, |p| p.chatgpt_plan_welcomed = true)
+                    });
+                    open_chatgpt_welcome(window, cx);
+                }
+            }),
             cx.observe_window_activation(window, |_, window, cx| {
                 if window.is_window_active() {
                     cx.stores()
@@ -177,6 +203,7 @@ impl Workspace {
             route_subscription: None,
             entity: cx.entity().downgrade(),
             pinched: 0.,
+            run_observers: Default::default(),
             _subscriptions: observed,
         };
         if settings.read(cx).accounts().is_empty() {
@@ -283,8 +310,40 @@ impl Workspace {
             })
             .collect();
         let workspace = cx.entity();
+        let store = cx.stores().pull_requests().read(cx);
+        let reviews: Vec<PaletteEntry> = agent_review_ui::all_runs(cx)
+            .into_iter()
+            .rev()
+            .map(|run| {
+                let run = run.read(cx);
+                let key = run.key();
+                let title = store
+                    .pull_request(key)
+                    .map(|pr| pr.title.clone())
+                    .unwrap_or_else(|| key.repo().to_string());
+                PaletteEntry::key(
+                    format!(
+                        "{} · {title} · #{} · {}",
+                        run.agent().login,
+                        key.number(),
+                        run.status_line()
+                    ),
+                    if run.state().is_over() {
+                        IconName::Check
+                    } else {
+                        IconName::Sparkles
+                    },
+                    format!("reviews:{}", key.id()),
+                )
+            })
+            .collect();
+        let mut groups = Vec::new();
+        if !reviews.is_empty() {
+            groups.push(PaletteGroup::new("Agent reviews", reviews));
+        }
+        groups.push(PaletteGroup::new("Waiting on you", entries));
         command_palette_ui::open(
-            vec![PaletteGroup::new("Waiting on you", entries)],
+            groups,
             move |key, window, cx| {
                 workspace.update(cx, |this, cx| this.confirm_palette(&key, window, cx))
             },
@@ -396,7 +455,20 @@ impl Workspace {
     }
 
     fn confirm_palette(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = key.strip_prefix("pr:") {
+        if let Some(id) = key.strip_prefix("reviews:") {
+            let found = agent_review_ui::all_runs(cx)
+                .into_iter()
+                .map(|run| run.read(cx).key().clone())
+                .find(|key| key.id() == id);
+            if let Some(found) = found {
+                self.open_pull_request(found, window, cx);
+                if let Some(review) = self.review_view(cx) {
+                    review.update(cx, |review, cx| {
+                        review.show_filter(review_thread_ui::TimelineFilter::Reviews, cx)
+                    });
+                }
+            }
+        } else if let Some(id) = key.strip_prefix("pr:") {
             let found = cx
                 .stores()
                 .pull_requests()
@@ -574,11 +646,26 @@ impl Workspace {
             None => "Switchfold".into(),
         };
         let workspace = self.entity.clone();
-        let mut title_bar = AppTitleBar::new(location).on_notifications(move |_, window, cx| {
-            if let Some(workspace) = workspace.upgrade() {
-                workspace.update(cx, |this, cx| this.open_notifications(window, cx));
-            }
-        });
+        let running = agent_review_ui::running_runs(cx);
+        let fraction = if running.is_empty() {
+            0.
+        } else {
+            running
+                .iter()
+                .map(|run| run.read(cx).fraction())
+                .sum::<f32>()
+                / running.len() as f32
+        };
+        let mut title_bar = AppTitleBar::new(location)
+            .on_notifications(move |_, window, cx| {
+                if let Some(workspace) = workspace.upgrade() {
+                    workspace.update(cx, |this, cx| this.open_notifications(window, cx));
+                }
+            })
+            .reviews(ReviewProgress {
+                running: running.len(),
+                fraction,
+            });
         match &self.route {
             Route::PullRequests => {
                 let open = !self.pull_request_list.read(cx).is_sidebar_collapsed();
@@ -654,8 +741,24 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// Follows every agent run so the title bar's progress moves with them, and lets go
+    /// of runs that were dismissed.
+    fn observe_runs(&mut self, cx: &mut Context<Self>) {
+        let runs = agent_review_ui::all_runs(cx);
+        self.run_observers
+            .retain(|id, _| runs.iter().any(|run| run.entity_id() == *id));
+        for run in runs {
+            self.run_observers
+                .entry(run.entity_id())
+                .or_insert_with(|| cx.observe(&run, |_, _, cx| cx.notify()));
+        }
+    }
+}
+
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.observe_runs(cx);
         v_flex()
             .size_full()
             .key_context(CONTEXT)

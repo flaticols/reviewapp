@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -22,6 +22,8 @@ use crate::options::{SessionChoices, agent_for};
 pub enum ToolKind {
     Read,
     Search,
+    /// Fetching from the network, such as a web page.
+    Fetch,
     Execute,
     Edit,
     Other,
@@ -65,6 +67,16 @@ pub struct PlanStep {
     pub status: PlanStatus,
 }
 
+impl PlanStep {
+    /// A step reading `content`, at `status`.
+    pub fn new(content: impl Into<String>, status: PlanStatus) -> Self {
+        Self {
+            content: content.into(),
+            status,
+        }
+    }
+}
+
 /// The user's answer to a permission request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decision {
@@ -88,6 +100,7 @@ pub struct PermissionChoice {
 pub struct PermissionPrompt {
     title: String,
     command: Option<String>,
+    kind: Option<ToolKind>,
     choices: Vec<PermissionChoice>,
     responder: oneshot::Sender<Option<String>>,
 }
@@ -116,10 +129,17 @@ impl PermissionPrompt {
         let prompt = Self {
             title: title.into(),
             command,
+            kind: None,
             choices,
             responder,
         };
         (prompt, answer)
+    }
+
+    /// Marks the prompt as asking for a tool of `kind`, as an agent reports it.
+    pub fn with_kind(mut self, kind: ToolKind) -> Self {
+        self.kind = Some(kind);
+        self
     }
 
     /// The tool call's title, such as `Run cargo test`.
@@ -130,6 +150,11 @@ impl PermissionPrompt {
     /// The command line, when the tool runs one.
     pub fn command(&self) -> Option<&str> {
         self.command.as_deref()
+    }
+
+    /// What kind of tool the agent asks to run, when it says.
+    pub fn kind(&self) -> Option<ToolKind> {
+        self.kind
     }
 
     /// The options the agent offered.
@@ -334,7 +359,8 @@ pub fn start_review(
 fn tool_kind(kind: AcpToolKind) -> ToolKind {
     match kind {
         AcpToolKind::Read => ToolKind::Read,
-        AcpToolKind::Search | AcpToolKind::Fetch => ToolKind::Search,
+        AcpToolKind::Search => ToolKind::Search,
+        AcpToolKind::Fetch => ToolKind::Fetch,
         AcpToolKind::Execute => ToolKind::Execute,
         AcpToolKind::Edit | AcpToolKind::Delete | AcpToolKind::Move => ToolKind::Edit,
         _ => ToolKind::Other,
@@ -434,6 +460,10 @@ async fn run(
     // request generically and only the tool call itself names the tool.
     let own_calls: Arc<Mutex<HashSet<String>>> = Arc::default();
     let own_calls_seen = own_calls.clone();
+    // Kinds of tool calls by id: a permission request may leave the kind out and only the
+    // tool call it is about carries it.
+    let kinds: Arc<Mutex<HashMap<String, ToolKind>>> = Arc::default();
+    let kinds_seen = kinds.clone();
     let cwd = request.cwd.clone();
     let prompt = request.prompt.clone();
     let connected_events = events.clone();
@@ -455,6 +485,21 @@ async fn run(
                     }
                     _ => None,
                 };
+                let kind = match &notification.update {
+                    SessionUpdate::ToolCall(call) => {
+                        Some((call.tool_call_id.to_string(), tool_kind(call.kind)))
+                    }
+                    SessionUpdate::ToolCallUpdate(update) => update
+                        .fields
+                        .kind
+                        .map(|kind| (update.tool_call_id.to_string(), tool_kind(kind))),
+                    _ => None,
+                };
+                if let Some((id, kind)) = kind
+                    && let Ok(mut kinds) = kinds_seen.lock()
+                {
+                    kinds.insert(id, kind);
+                }
                 if let Some((id, Some(title))) = named
                     && is_own_tool(&title)
                     && let Ok(mut own) = own_calls_seen.lock()
@@ -525,6 +570,13 @@ async fn run(
                         .clone()
                         .unwrap_or_else(|| "Run a tool".into()),
                     command: command_of(request.tool_call.fields.raw_input.as_ref()),
+                    kind: request.tool_call.fields.kind.map(tool_kind).or_else(|| {
+                        kinds.lock().ok().and_then(|kinds| {
+                            kinds
+                                .get(&request.tool_call.tool_call_id.to_string())
+                                .copied()
+                        })
+                    }),
                     choices: request
                         .options
                         .iter()
@@ -753,6 +805,7 @@ mod tests {
         let prompt = PermissionPrompt {
             title: "Run".into(),
             command: None,
+            kind: None,
             choices: vec![
                 PermissionChoice {
                     id: "once".into(),

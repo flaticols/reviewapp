@@ -32,6 +32,8 @@ pr_model.workspace = true
 settings_model.workspace = true
 theme_ui.workspace = true
 widgets_ui.workspace = true
+openai_account.workspace = true
+agent_review_ui.workspace = true
 
 [dev-dependencies]
 acp_client.workspace = true

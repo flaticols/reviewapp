@@ -9,8 +9,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, RenderOnce, SharedString, Styled as _, TitlebarOptions, Window,
-    WindowOptions, div, prelude::FluentBuilder as _, px, size,
+    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, TitlebarOptions, Window, WindowOptions, div, prelude::FluentBuilder as _,
+    px, relative, size,
 };
 use theme_ui::TypographyExt as _;
 use widgets_ui::InitialsAvatar;
@@ -47,6 +48,16 @@ pub struct AppTitleBar {
     title: Option<AnyElement>,
     actions: Option<AnyElement>,
     on_notifications: Option<ClickHandler>,
+    reviews: Option<ReviewProgress>,
+}
+
+/// Agent reviews at work, for the notifications button.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReviewProgress {
+    /// How many reviews are running.
+    pub running: usize,
+    /// How far they are together, from 0 to 1.
+    pub fraction: f32,
 }
 
 impl AppTitleBar {
@@ -62,7 +73,15 @@ impl AppTitleBar {
             title: None,
             actions: None,
             on_notifications: None,
+            reviews: None,
         }
+    }
+
+    /// Shows how many agent reviews are running, and how far along, on the
+    /// notifications button.
+    pub fn reviews(mut self, progress: ReviewProgress) -> Self {
+        self.reviews = Some(progress).filter(|progress| progress.running > 0);
+        self
     }
 
     /// Hides notifications and the account, for screens shown before signing in.
@@ -180,14 +199,71 @@ impl RenderOnce for AppTitleBar {
                 )
             })
             .when(self.show_account, |this| {
+                let reviews = self.reviews;
+                let tooltip: SharedString = match reviews {
+                    Some(ReviewProgress {
+                        running: 1,
+                        fraction,
+                    }) => format!("1 agent review running · {:.0}%", fraction * 100.).into(),
+                    Some(ReviewProgress { running, fraction }) => {
+                        format!("{running} agent reviews running · {:.0}%", fraction * 100.).into()
+                    }
+                    None => "Notifications".into(),
+                };
+                let bell = Button::new("notifications")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Bell)
+                    .tooltip(tooltip)
+                    .when_some(self.on_notifications, |this, handler| {
+                        this.on_click(move |event, window, cx| handler(event, window, cx))
+                    });
+                // The count and the bar have no handlers of their own, so a click on
+                // them still reaches the bell.
                 this.child(
-                    Button::new("notifications")
-                        .ghost()
-                        .small()
-                        .icon(IconName::Bell)
-                        .tooltip("Notifications")
-                        .when_some(self.on_notifications, |this, handler| {
-                            this.on_click(move |event, window, cx| handler(event, window, cx))
+                    div()
+                        .relative()
+                        .child(bell)
+                        .when_some(reviews, |this, reviews| {
+                            this.child(
+                                div()
+                                    .id("reviews-running")
+                                    .aria_label(SharedString::from(reviews.running.to_string()))
+                                    .test_support()
+                                    .absolute()
+                                    .top(px(-3.))
+                                    .right(px(-5.))
+                                    .min_w(px(14.))
+                                    .h(px(14.))
+                                    .px(px(3.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_full()
+                                    .bg(cx.theme().primary)
+                                    .text_color(cx.theme().primary_foreground)
+                                    .text_size(px(9.))
+                                    .child(SharedString::from(reviews.running.to_string())),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .bottom(px(1.))
+                                    .left(px(5.))
+                                    .right(px(5.))
+                                    .h(px(2.))
+                                    .rounded_full()
+                                    .bg(cx.theme().muted)
+                                    .child(
+                                        div()
+                                            .id("reviews-progress")
+                                            .test_support()
+                                            .h_full()
+                                            .rounded_full()
+                                            .bg(cx.theme().primary)
+                                            .w(relative(reviews.fraction.clamp(0., 1.))),
+                                    ),
+                            )
                         }),
                 )
             })

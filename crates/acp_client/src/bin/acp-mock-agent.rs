@@ -347,6 +347,15 @@ fn main() {
                         }
                         connection.send_notification(plan(1))?;
                         let command = "cargo test -p review --lib thread::";
+                        // The kind travels on the tool call only, as some agents send it.
+                        connection.send_notification(SessionNotification::new(
+                            session.clone(),
+                            SessionUpdate::ToolCall(
+                                ToolCall::new("run-tests", format!("Run {command}"))
+                                    .kind(ToolKind::Execute)
+                                    .status(ToolCallStatus::Pending),
+                            ),
+                        ))?;
                         let permission = connection
                             .send_request(RequestPermissionRequest::new(
                                 session.clone(),
@@ -354,7 +363,6 @@ fn main() {
                                     "run-tests",
                                     ToolCallUpdateFields::new()
                                         .title(format!("Run {command}"))
-                                        .kind(ToolKind::Execute)
                                         .raw_input(json!({ "command": command })),
                                 ),
                                 vec![

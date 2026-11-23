@@ -7,6 +7,7 @@ use std::time::Duration;
 use app_state_ui::{PullRequestStore, PullRequestStoreEvent, SettingsStore, StoresExt as _};
 use github_api::{FixtureSource, GhSource, PullRequestSource};
 use gpui_kit::{App, AppContext as _};
+use openai_account::{self as openai, ChatGptBackend};
 use pr_cache::PullRequestCache;
 use pr_model::{CheckStatus, PullRequestKey, RepoSlug, SavedFilter, SavedFilterRule, Timestamp};
 use settings_model::{
@@ -70,6 +71,22 @@ pub struct StartingData {
     pub clone_statuses: Vec<(String, CloneStatus)>,
     /// Where the signed-in account's pull requests are cached, when someone is signed in.
     pub cache: Option<PullRequestCache>,
+    /// The ChatGPT account Codex reviews spend; `None` offers no sign-in.
+    pub chatgpt: Option<Arc<dyn ChatGptBackend>>,
+}
+
+/// The ChatGPT account the sample workspace signs in to, with a few models.
+pub fn sample_chatgpt_status() -> openai::Status {
+    let efforts = ["low", "medium", "high", "xhigh", "max", "ultra"];
+    openai::Status::signed_in(
+        openai::Account::new("reviewer@example.com", "sample-subject"),
+        vec![
+            openai::Model::new("gpt-6.2-sol", "GPT-6.2-Sol", &efforts).default_model(),
+            openai::Model::new("gpt-6.2-astra", "GPT-6.2-Astra", &efforts),
+            openai::Model::new("gpt-6-luna", "GPT-6-Luna", &efforts[..5]),
+        ],
+        openai::Access::new("sample-access-token", u64::MAX),
+    )
 }
 
 /// The sample workspace from the design, kept in memory only.
@@ -88,6 +105,9 @@ pub fn sample_data(home: &Path) -> StartingData {
         settings_path: None,
         clone_statuses: sample.clone_statuses,
         cache: None,
+        chatgpt: Some(Arc::new(openai::ScriptedAccount::new(
+            sample_chatgpt_status(),
+        ))),
     }
 }
 
@@ -98,7 +118,8 @@ pub fn live_data(home: &Path) -> StartingData {
     SettingsStore::adopt_earlier_settings(home, &settings_path);
     let mut settings =
         SettingsStore::read(&settings_path).unwrap_or_else(|| first_run_settings(home));
-    if settings.offer_new_agents(Some(home)) {
+    let migrated = settings.migrate_agents();
+    if settings.offer_new_agents(Some(home)) || migrated {
         SettingsStore::write(&settings_path, &settings).ok();
     }
     let host = settings
@@ -124,6 +145,10 @@ pub fn live_data(home: &Path) -> StartingData {
         settings_path: Some(settings_path),
         clone_statuses: Vec::new(),
         cache,
+        chatgpt: Some(Arc::new(openai::SignInWithChatGpt::new(
+            openai::SiwcConfig::default(),
+            Arc::new(openai::KeychainSecrets),
+        ))),
     }
 }
 
@@ -199,7 +224,8 @@ pub fn install_stores(data: StartingData, home: Option<PathBuf>, cx: &mut App) {
         )
     });
     let merge_queue = cx.new(|cx| app_state_ui::MergeQueue::new(source, settings.clone(), cx));
-    app_state_ui::Stores::install(pull_requests, settings, merge_queue, cx);
+    let chatgpt = cx.new(|cx| app_state_ui::ChatGptStore::new(data.chatgpt, cx));
+    app_state_ui::Stores::install(pull_requests, settings, merge_queue, chatgpt, cx);
     triage_ui::TriageStore::install(triage_cache, cx);
 }
 

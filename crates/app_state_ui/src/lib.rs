@@ -1,8 +1,9 @@
 //! State shared by Switchfold's screens: the pull request store, the settings store,
-//! the merge queue, and the commands key bindings dispatch. Screens read the stores
+//! the merge queue, the ChatGPT account, and the commands key bindings dispatch. Screens read the stores
 //! through [`StoresExt::stores`] and observe them for changes.
 
 pub mod actions;
+mod chatgpt_store;
 mod merge_plan;
 mod merge_queue;
 mod pull_request_store;
@@ -10,6 +11,7 @@ mod settings_store;
 
 use gpui_kit::{App, Entity, Global};
 
+pub use chatgpt_store::{ChatGptState, ChatGptStore};
 pub use merge_plan::{Activity, RowState, Skip};
 pub use merge_queue::{MergeQueue, MergeQueueEvent};
 pub use pull_request_store::{DetailState, ListState, PullRequestStore, PullRequestStoreEvent};
@@ -20,6 +22,7 @@ pub struct Stores {
     pull_requests: Entity<PullRequestStore>,
     settings: Entity<SettingsStore>,
     merge_queue: Entity<MergeQueue>,
+    chatgpt: Entity<ChatGptStore>,
 }
 
 impl Global for Stores {}
@@ -30,13 +33,20 @@ impl Stores {
         pull_requests: Entity<PullRequestStore>,
         settings: Entity<SettingsStore>,
         merge_queue: Entity<MergeQueue>,
+        chatgpt: Entity<ChatGptStore>,
         cx: &mut App,
     ) {
         cx.set_global(Self {
             pull_requests,
             settings,
             merge_queue,
+            chatgpt,
         });
+    }
+
+    /// The ChatGPT account Codex reviews spend.
+    pub fn chatgpt(&self) -> &Entity<ChatGptStore> {
+        &self.chatgpt
     }
 
     /// The viewer's merge queue and where each pull request in it stands.

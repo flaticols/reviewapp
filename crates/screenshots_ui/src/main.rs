@@ -22,6 +22,14 @@ use workspace_ui::{Workspace, launch};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scene {
     List,
+    /// Settings › Accounts signed in to ChatGPT, with the plan's usage.
+    AccountsChatGpt,
+    /// Review with an agent for Codex on the ChatGPT plan: model, effort and usage.
+    StartCodexChatGpt,
+    /// Review with an agent for Codex before signing in with ChatGPT.
+    StartCodexSignedOut,
+    /// The bell's list of agent reviews, open over two running reviews.
+    BellReviews,
     Thread,
     /// The Approve confirmation popover.
     ApprovePopover,
@@ -107,7 +115,11 @@ enum Scene {
 }
 
 impl Scene {
-    const ALL: [Scene; 48] = [
+    const ALL: [Scene; 52] = [
+        Self::AccountsChatGpt,
+        Self::StartCodexChatGpt,
+        Self::StartCodexSignedOut,
+        Self::BellReviews,
         Self::List,
         Self::QueueSidebar,
         Self::OneCommit,
@@ -194,6 +206,10 @@ impl Scene {
             Self::CheckLog => "04-check-log",
             Self::SignIn => "06-sign-in",
             Self::Accounts => "07-accounts",
+            Self::AccountsChatGpt => "07h-accounts-chatgpt",
+            Self::StartCodexChatGpt => "05d-start-codex-chatgpt",
+            Self::StartCodexSignedOut => "05e-start-codex-signed-out",
+            Self::BellReviews => "05f-bell-reviews",
             Self::Repositories => "07b-repositories",
             Self::Agents => "07c-agents",
             Self::Triage => "07f-triage",
@@ -288,6 +304,11 @@ fn render(
         }
         if scene == Scene::SignIn {
             data.settings.accounts.clear();
+        }
+        if !live && matches!(scene, Scene::AccountsChatGpt | Scene::StartCodexChatGpt) {
+            data.chatgpt = Some(Arc::new(
+                openai_account::ScriptedAccount::new(launch::sample_chatgpt_status()).signed_in(),
+            ));
         }
         launch::install_stores(data, Some(home.clone()), cx);
         // Sample scenes show triage answers from the rule-based provider; live ones
@@ -414,7 +435,11 @@ fn render(
     cx.update_window(window.into(), |_, window, cx| {
         let opens_review = matches!(
             scene,
-            Scene::AgentRun | Scene::ReviewsTab | Scene::LiveReview | Scene::AgentReply
+            Scene::AgentRun
+                | Scene::ReviewsTab
+                | Scene::BellReviews
+                | Scene::LiveReview
+                | Scene::AgentReply
         ) || matches!(
             scene,
             Scene::Thread
@@ -443,15 +468,24 @@ fn render(
                 | Scene::InspectorHidden
                 | Scene::Submit
                 | Scene::StartAgent
+                | Scene::StartCodexChatGpt
+                | Scene::StartCodexSignedOut
                 | Scene::CheckLog
         );
+        if matches!(scene, Scene::StartCodexChatGpt | Scene::StartCodexSignedOut) {
+            use app_state_ui::StoresExt as _;
+            cx.stores()
+                .settings()
+                .clone()
+                .update(cx, |settings, cx| settings.make_default_agent("codex", cx));
+        }
         if opens_review {
             workspace.update(cx, |workspace, cx| {
                 workspace.open_pull_request(target.clone(), window, cx)
             });
         }
         let page = match scene {
-            Scene::Accounts => Some(SettingsPageKind::Accounts),
+            Scene::Accounts | Scene::AccountsChatGpt => Some(SettingsPageKind::Accounts),
             Scene::Repositories => Some(SettingsPageKind::Repositories),
             Scene::Agents => Some(SettingsPageKind::AgentsAndEditor),
             Scene::Triage => Some(SettingsPageKind::Triage),
@@ -474,7 +508,7 @@ fn render(
             window,
             cx,
         ),
-        Scene::StartAgent => {
+        Scene::StartAgent | Scene::StartCodexChatGpt | Scene::StartCodexSignedOut => {
             if let Some(review) = workspace.read(cx).review_view(cx) {
                 review.update(cx, |review, cx| review.open_agent_review(window, cx));
             }
@@ -745,7 +779,7 @@ fn render(
                 cx,
             );
         }
-        Scene::AgentRun | Scene::ReviewsTab => {
+        Scene::AgentRun | Scene::ReviewsTab | Scene::BellReviews => {
             let bin = std::env::current_exe()
                 .ok()
                 .and_then(|exe| exe.parent().map(Path::to_path_buf))
@@ -761,7 +795,7 @@ fn render(
             let options = agent_review_ui::StartOptions::new()
                 .with_findings_server(bin.join("acp-findings-server"));
             agent_review_ui::start_review(target.clone(), agent, options.clone(), window, cx);
-            if scene == Scene::ReviewsTab {
+            if matches!(scene, Scene::ReviewsTab | Scene::BellReviews) {
                 let mut codex = settings_model::AgentConfig::new(
                     "mock-codex",
                     "Codex",
@@ -846,7 +880,7 @@ fn render(
     }
     if matches!(
         scene,
-        Scene::AgentRun | Scene::ReviewsTab | Scene::AgentReply
+        Scene::AgentRun | Scene::ReviewsTab | Scene::BellReviews | Scene::AgentReply
     ) {
         // The mock agent runs as a real process; give it time to read files and ask.
         for _ in 0..if scene == Scene::AgentReply { 1 } else { 30 } {
@@ -864,6 +898,14 @@ fn render(
                 });
             }
         })?;
+    }
+    if scene == Scene::BellReviews {
+        cx.update_window(window.into(), |_, window, cx| {
+            use gpui_kit::test::TestWindowExt as _;
+            window.render_frame(cx);
+            window.click("notifications", cx);
+        })?;
+        cx.run_until_parked();
     }
     // Overlay open animations run on wall-clock time; let them finish before capturing.
     for _ in 0..4 {

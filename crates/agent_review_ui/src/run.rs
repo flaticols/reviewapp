@@ -341,6 +341,24 @@ impl AgentRun {
         }
     }
 
+    /// `42% · 3 findings`, `waiting for you`: where the run stands, for a list of runs.
+    pub fn status_line(&self) -> String {
+        let findings = match self.findings {
+            1 => "1 finding".to_string(),
+            n => format!("{n} findings"),
+        };
+        match &self.state {
+            RunState::Preparing => "checking out".into(),
+            RunState::Starting => "starting".into(),
+            RunState::Running => format!("{:.0}% · {findings}", self.fraction() * 100.),
+            RunState::AwaitingPermission => "waiting for you".into(),
+            RunState::Stopping => "stopping".into(),
+            RunState::Finished(RunOutcome::Cancelled) => "stopped".into(),
+            RunState::Finished(_) => format!("done · {findings}"),
+            RunState::Failed(_) => "failed".into(),
+        }
+    }
+
     /// The agent's plan, as last shared.
     pub fn plan(&self) -> &[PlanStep] {
         &self.plan
@@ -582,9 +600,10 @@ impl AgentRun {
     fn apply(&mut self, event: AgentEvent, cx: &mut Context<Self>) {
         match &event {
             AgentEvent::Permission(prompt) => self.log(format_args!(
-                "permission {:?} {:?}",
+                "permission {:?} {:?} {:?}",
                 prompt.title(),
-                prompt.command()
+                prompt.command(),
+                prompt.kind()
             )),
             other => self.log(format_args!("{other:?}")),
         }

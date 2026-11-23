@@ -1757,7 +1757,10 @@ fn list_rows_set_the_repository_name_apart(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         let repo = window.find("repo:flaticols/switchfold#482");
-        assert!(repo.visible(), "the repository name is its own painted element");
+        assert!(
+            repo.visible(),
+            "the repository name is its own painted element"
+        );
         assert_eq!(repo.label(), Some("switchfold"));
     })
     .unwrap();
@@ -2038,6 +2041,129 @@ fn agents_run_read_only_commands_unasked_once_the_setting_allows_it(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn agents_read_and_search_files_unasked_once_the_setting_allows_it(cx: &mut TestAppContext) {
+    use acp_client::{AgentEvent, Decision, PermissionChoice, PermissionPrompt, ToolKind};
+    use app_state_ui::StoresExt as _;
+    type Answer = futures::channel::oneshot::Receiver<Option<String>>;
+    let answers: std::rc::Rc<std::cell::RefCell<Vec<Answer>>> = Default::default();
+    let kept = answers.clone();
+    script_agent(
+        move || {
+            let prompt = |title: &str, command: Option<&str>, kind: ToolKind| {
+                let (prompt, answer) = PermissionPrompt::scripted(
+                    title,
+                    command.map(str::to_string),
+                    vec![
+                        PermissionChoice::new("allow", "Allow", Decision::AllowOnce),
+                        PermissionChoice::new("deny", "Deny", Decision::Deny),
+                    ],
+                );
+                kept.borrow_mut().push(answer);
+                AgentEvent::Permission(prompt.with_kind(kind))
+            };
+            vec![
+                AgentEvent::Connected {
+                    name: None,
+                    version: None,
+                },
+                prompt("Read ../shared/config.rs", None, ToolKind::Read),
+                prompt("Search for apply_push", None, ToolKind::Search),
+                prompt("Fetch https://example.com", None, ToolKind::Fetch),
+                prompt(
+                    "Read it",
+                    Some("rm crates/review/src/thread.rs"),
+                    ToolKind::Read,
+                ),
+            ]
+        },
+        cx,
+    );
+    let (window, _) = open(cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("cmd-,", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("0-0-2", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("allow-read-tools").checked(),
+            Some(false),
+            "agents ask before reading outside the worktree by default"
+        );
+        window.click("allow-read-tools", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("allow-read-tools").checked(),
+            Some(true),
+            "the read tools switch turns on"
+        );
+        window.click("back-to-pull-requests", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        cx.update(|cx| cx
+            .stores()
+            .settings()
+            .read(cx)
+            .preferences()
+            .allow_read_tools),
+        "the read tools setting is saved"
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("flaticols/switchfold#482", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    ask_about_two_lines(window, "Why both?", cx);
+    let mut answers = answers.borrow_mut();
+    assert_eq!(answers.len(), 4);
+    assert_eq!(
+        answers[0].try_recv(),
+        Ok(Some(Some("allow".to_string()))),
+        "a read tool runs without asking"
+    );
+    assert_eq!(
+        answers[1].try_recv(),
+        Ok(Some(Some("allow".to_string()))),
+        "a search tool runs without asking"
+    );
+    // The card holds one prompt; the next one replaces the fetch, which then counts as
+    // unanswered rather than allowed.
+    assert!(
+        !matches!(answers[2].try_recv(), Ok(Some(Some(_)))),
+        "fetching from the web is not allowed without the reviewer"
+    );
+    assert_eq!(
+        answers[3].try_recv(),
+        Ok(None),
+        "a command labelled as a read is judged as a command and asks"
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            on_screen(window, "allow-once"),
+            "the command asks in the question card"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn the_reviewer_replies_to_an_agent_in_the_same_session(cx: &mut TestAppContext) {
     use acp_client::{AgentEvent, RunControl, RunOutcome};
     let (agent, events) = async_channel::unbounded::<AgentEvent>();
@@ -2166,6 +2292,375 @@ fn the_reviewer_replies_to_an_agent_in_the_same_session(cx: &mut TestAppContext)
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(!on_screen(window, send.clone()), "the run is gone");
+    })
+    .unwrap();
+}
+
+/// Agent sessions a test holds open: each request and the sender of its events.
+type HeldSessions = std::rc::Rc<
+    std::cell::RefCell<
+        Vec<(
+            acp_client::ReviewRequest,
+            async_channel::Sender<acp_client::AgentEvent>,
+        )>,
+    >,
+>;
+
+/// Starts every agent session with an open channel and keeps its sender, so the test
+/// moves each run along by hand.
+fn hold_agent_sessions(cx: &mut TestAppContext) -> HeldSessions {
+    let sessions: std::rc::Rc<std::cell::RefCell<Vec<_>>> = Default::default();
+    let kept = sessions.clone();
+    cx.update(|cx| {
+        cx.set_global(agent_review_ui::AgentLauncher::new(move |request, _| {
+            let (sender, receiver) = async_channel::unbounded();
+            sender
+                .try_send(acp_client::AgentEvent::Connected {
+                    name: None,
+                    version: None,
+                })
+                .unwrap();
+            kept.borrow_mut().push((request, sender));
+            (receiver, None)
+        }))
+    });
+    sessions
+}
+
+fn start_agent_review(window: AnyWindowHandle, cx: &mut TestAppContext) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("cmd-shift-a", cx);
+    })
+    .unwrap();
+    settle(window, "start-review", cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("start-review", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn plan(done: usize, total: usize) -> acp_client::AgentEvent {
+    acp_client::AgentEvent::Plan(
+        (0..total)
+            .map(|ix| {
+                acp_client::PlanStep::new(
+                    format!("Step {ix}"),
+                    if ix < done {
+                        acp_client::PlanStatus::Completed
+                    } else {
+                        acp_client::PlanStatus::InProgress
+                    },
+                )
+            })
+            .collect(),
+    )
+}
+
+#[gpui_kit::test]
+fn reviews_of_two_pull_requests_run_at_once_with_their_progress_in_the_bell(
+    cx: &mut TestAppContext,
+) {
+    let sessions = hold_agent_sessions(cx);
+    let (window, workspace) = open_featured(cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("reviews-running").is_none(),
+            "no count on the bell before any review"
+        );
+    })
+    .unwrap();
+    start_agent_review(window, cx);
+    let second = PullRequestKey::new(RepoSlug::new("flaticols", "switchfold"), 479);
+    cx.update_window(window, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_pull_request(second.clone(), window, cx)
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    start_agent_review(window, cx);
+    assert_eq!(sessions.borrow().len(), 2, "both reviews started");
+    let progress_width = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.find("reviews-progress").bounds().size.width
+        })
+        .unwrap()
+    };
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("reviews-running").label(),
+            Some("2"),
+            "the bell counts both running reviews"
+        );
+    })
+    .unwrap();
+    // A run whose prompt carries the diff counts every file as seen; a shared plan
+    // measures it by its steps instead.
+    for (_, session) in sessions.borrow().iter() {
+        session.try_send(plan(0, 2)).unwrap();
+    }
+    cx.run_until_parked();
+    let before = progress_width(cx);
+
+    // A test frame paints whether or not anything asked for one, so count the
+    // workspace's notifications too: without them the real window keeps a stale bell.
+    let notified = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counter = notified.clone();
+    let _watch = cx.update(|cx| cx.observe(&workspace, move |_, _| counter.set(counter.get() + 1)));
+    sessions.borrow()[0].1.try_send(plan(1, 2)).unwrap();
+    cx.run_until_parked();
+    assert!(
+        notified.get() > 0,
+        "a review moving on another pull request asks the title bar to repaint"
+    );
+    let halfway = progress_width(cx);
+    assert!(
+        halfway > before,
+        "the bell's bar grows as a review on another pull request moves ({before:?} → {halfway:?})"
+    );
+
+    sessions.borrow()[1]
+        .1
+        .try_send(acp_client::AgentEvent::Finished(
+            acp_client::RunOutcome::Completed,
+        ))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("reviews-running").label(),
+            Some("1"),
+            "a finished review leaves the count"
+        );
+        window.click("notifications", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let open = cx.update(|cx| {
+        workspace
+            .read(cx)
+            .review_view(cx)
+            .map(|view| view.read(cx).key().clone())
+    });
+    assert_eq!(
+        open,
+        Some(second),
+        "the newest review is listed first and opens"
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            on_screen(window, "reviews-start-agent"),
+            "it opens on the Reviews tab"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn codex_offers_model_and_effort_once_signed_in_with_chatgpt(cx: &mut TestAppContext) {
+    use app_state_ui::StoresExt as _;
+    let sessions = hold_agent_sessions(cx);
+    let (window, workspace) = open(cx);
+    cx.update(|cx| {
+        cx.stores()
+            .settings()
+            .clone()
+            .update(cx, |settings, cx| settings.make_default_agent("codex", cx))
+    });
+    cx.update_window(window, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_pull_request(featured(), window, cx)
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("cmd-shift-a", cx);
+    })
+    .unwrap();
+    settle(window, "start-review", cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window
+                .try_find("start-form-sign-in-chatgpt")
+                .and_then(|button| button.label().map(|label| label.to_string())),
+            Some("Continue with ChatGPT".to_string()),
+            "Codex offers ChatGPT before offering models"
+        );
+        assert!(window.try_find("start-form-chatgpt-plan").is_none());
+        window.click("start-form-sign-in-chatgpt", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("ok").is_some(),
+            "the first sign-in opens the ChatGPT plan welcome"
+        );
+    })
+    .unwrap();
+    settle(window, "ok", cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("ok").label(),
+            Some("Got it"),
+            "the first sign-in says the plan is in use"
+        );
+        window.click("ok", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("start-form-chatgpt-plan").label(),
+            Some("Using ChatGPT plan"),
+            "signed in, the form says the review spends the plan"
+        );
+        assert!(on_screen(window, "start-form-manage-usage"));
+        assert!(
+            !on_screen(window, "start-form-sign-in-chatgpt"),
+            "the sign-in gives way to the pickers"
+        );
+        window.click("start-review", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let request = sessions
+        .borrow()
+        .first()
+        .map(|(request, _)| request.clone())
+        .expect("the review started");
+    assert_eq!(
+        (
+            request.choices.model.as_deref(),
+            request.choices.effort.as_deref()
+        ),
+        (Some("gpt-6.2-sol"), Some("low")),
+        "the account's first model and its first effort go to the agent"
+    );
+    let env: std::collections::HashMap<_, _> = request.env.iter().cloned().collect();
+    assert_eq!(
+        env.get("ACCESS_TOKEN").map(String::as_str),
+        Some("sample-access-token"),
+        "Codex gets the ChatGPT plan's token"
+    );
+    let config = env
+        .get("CODEX_HOME")
+        .and_then(|home| {
+            std::fs::read_to_string(std::path::Path::new(home).join("config.toml")).ok()
+        })
+        .unwrap_or_default();
+    assert!(
+        config.contains(r#"model_provider = "openai_chatgpt_plan""#)
+            && config.contains(r#"env_key = "ACCESS_TOKEN""#),
+        "Codex reads Switchfold's plan configuration, not the CLI's: {config}"
+    );
+}
+
+#[gpui_kit::test]
+fn settings_continue_with_chatgpt_and_sign_out_again(cx: &mut TestAppContext) {
+    let (window, _) = open(cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("cmd-,", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(on_screen(window, "sign-in-chatgpt"), "signed out at first");
+        window.click("sign-in-chatgpt", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    settle(window, "ok", cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("ok", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("chatgpt-account").label(),
+            Some("reviewer@example.com"),
+            "the signed-in ChatGPT account shows"
+        );
+        assert_eq!(
+            window.find("chatgpt-plan-use").label(),
+            Some("Using ChatGPT plan for Codex reviews"),
+            "it says reviews spend the plan"
+        );
+        assert!(on_screen(window, "chatgpt-manage-usage"));
+        assert!(!on_screen(window, "sign-in-chatgpt"));
+        window.click("chatgpt-sign-out", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    settle(window, "ok", cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("ok", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            on_screen(window, "sign-in-chatgpt"),
+            "signing out offers Continue with ChatGPT again"
+        );
+        assert!(window.try_find("chatgpt-account").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_review_stopped_by_the_plan_limit_offers_manage_usage(cx: &mut TestAppContext) {
+    let sessions = hold_agent_sessions(cx);
+    let (window, _) = open_featured(cx);
+    start_agent_review(window, cx);
+    sessions.borrow()[0]
+        .1
+        .try_send(acp_client::AgentEvent::Failed(
+            "subscription_sharing_usage_limit_exceeded: Usage limit reached".into(),
+        ))
+        .unwrap();
+    cx.run_until_parked();
+    let id = cx.update(|cx| {
+        agent_review_ui::all_runs(cx)
+            .first()
+            .expect("the run is listed")
+            .entity_id()
+            .as_u64()
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            on_screen(window, format!("manage-usage-{id}")),
+            "a plan limit sends the reviewer to ChatGPT's usage settings"
+        );
+        assert!(on_screen(window, format!("review-again-{id}")));
     })
     .unwrap();
 }

@@ -412,6 +412,13 @@ impl Render for AgentsPage {
                     |p, v| p.ask_before_commands = v,
                 ))
                 .row(preference_row(
+                    "allow-read-tools",
+                    "Let agents read and search files without asking",
+                    "Read and search tools run without a prompt. Fetching from the web and running commands still follow the other settings.",
+                    preferences.allow_read_tools,
+                    |p, v| p.allow_read_tools = v,
+                ))
+                .row(preference_row(
                     "allow-read-only-commands",
                     "Let agents run commands that only read",
                     "Runs sed -n, grep, cat, git diff and similar without asking. Commands that write, build or reach the network still ask.",

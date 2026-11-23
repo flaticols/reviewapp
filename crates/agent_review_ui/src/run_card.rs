@@ -375,6 +375,7 @@ fn activity_row(entry: Activity, cx: &App) -> impl IntoElement {
     let kind = match entry.kind {
         Some(ToolKind::Read) => IconName::FileText,
         Some(ToolKind::Search) => IconName::Search,
+        Some(ToolKind::Fetch) => IconName::Globe,
         Some(ToolKind::Execute) => IconName::Terminal,
         Some(ToolKind::Edit) => IconName::Pencil,
         _ => IconName::Wrench,
@@ -429,6 +430,11 @@ fn failure(run_entity: &Entity<AgentRun>, cx: &App) -> Option<AnyElement> {
     let RunState::Failed(message) = run.state().clone() else {
         return None;
     };
+    // OpenAI's Sign in with ChatGPT guidelines make Manage usage the main way out of a
+    // plan limit.
+    let usage_limit = message.contains("subscription_sharing_usage_limit_exceeded")
+        || message.to_lowercase().contains("usage limit");
+    let id = run_entity.entity_id().as_u64();
     Some(
         h_flex()
             .gap_2()
@@ -448,18 +454,25 @@ fn failure(run_entity: &Entity<AgentRun>, cx: &App) -> Option<AnyElement> {
                     .text_color(cx.theme().danger)
                     .child(SharedString::from(message)),
             )
+            .when(usage_limit, |this| {
+                this.child(
+                    Button::new(SharedString::from(format!("manage-usage-{id}")))
+                        .primary()
+                        .small()
+                        .icon(IconName::ExternalLink)
+                        .label("Manage usage")
+                        .on_click(|_, _, cx| cx.open_url("https://chatgpt.com/settings/usage")),
+                )
+            })
             .child(
-                Button::new(SharedString::from(format!(
-                    "review-again-{}",
-                    run_entity.entity_id().as_u64()
-                )))
-                .outline()
-                .small()
-                .label("Review again…")
-                .tooltip("Pick another model or agent and start over")
-                .on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(app_state_ui::actions::ReviewWithAgent), cx)
-                }),
+                Button::new(SharedString::from(format!("review-again-{id}")))
+                    .outline()
+                    .small()
+                    .label("Review again…")
+                    .tooltip("Pick another model or agent and start over")
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(app_state_ui::actions::ReviewWithAgent), cx)
+                    }),
             )
             .into_any_element(),
     )

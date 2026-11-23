@@ -3,6 +3,7 @@
 //! that shows the run with its permission prompts in the thread. Also asking an agent
 //! about selected diff lines, and the card with its answer and suggested comment.
 
+mod chatgpt;
 mod coverage;
 mod launcher;
 mod permission;
@@ -49,6 +50,24 @@ pub fn active_runs(key: &PullRequestKey, cx: &App) -> Vec<Entity<AgentRun>> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Every run of this session not dismissed, on any pull request, oldest first.
+pub fn all_runs(cx: &App) -> Vec<Entity<AgentRun>> {
+    let mut runs: Vec<Entity<AgentRun>> = cx
+        .try_global::<AgentRuns>()
+        .map(|runs| runs.runs.values().flatten().cloned().collect())
+        .unwrap_or_default();
+    runs.sort_by_key(|run| run.entity_id());
+    runs
+}
+
+/// Runs still at work on any pull request, oldest first.
+pub fn running_runs(cx: &App) -> Vec<Entity<AgentRun>> {
+    all_runs(cx)
+        .into_iter()
+        .filter(|run| !run.read(cx).state().is_over())
+        .collect()
 }
 
 /// How many agents are reviewing `key` right now.

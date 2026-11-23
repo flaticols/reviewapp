@@ -78,6 +78,7 @@ tool_path = { path = "crates/tool_path" }
 github_api = { path = "crates/github_api" }
 acp_client = { path = "crates/acp_client" }
 agent_registry = { path = "crates/agent_registry" }
+openai_account = { path = "crates/openai_account" }
 editor_launch = { path = "crates/editor_launch" }
 pr_actions_ui = { path = "crates/pr_actions_ui" }
 sha2 = "0.10"

@@ -11,6 +11,7 @@ app_state_ui.workspace = true
 github_auth_ui.workspace = true
 settings_model.workspace = true
 widgets_ui.workspace = true
+openai_account.workspace = true
 
 [lints]
 workspace = true

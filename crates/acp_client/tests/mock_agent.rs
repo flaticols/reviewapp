@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use acp_client::{
     AgentEvent, Decision, PlanStatus, PromptInput, QuestionInput, ReviewRequest, RunOutcome,
-    SessionChoices, SettingKind, ToolStatus, question_prompt, review_prompt,
+    SessionChoices, SettingKind, ToolKind, ToolStatus, question_prompt, review_prompt,
 };
 use diff_model::{DiffLine, FileChange, FileDiff, Hunk, LineKind};
 
@@ -54,6 +54,7 @@ fn review_run_streams_tools_permission_and_findings() {
     let mut connected = None;
     let mut completed_reads = Vec::new();
     let mut permission_command = None;
+    let mut permission_kind = None;
     let mut findings = Vec::new();
     let mut message = String::new();
     let mut plans = Vec::new();
@@ -70,6 +71,7 @@ fn review_run_streams_tools_permission_and_findings() {
             AgentEvent::Tool(_) => {}
             AgentEvent::Permission(prompt) => {
                 permission_command = prompt.command().map(str::to_string);
+                permission_kind = prompt.kind();
                 prompt.respond(Decision::AllowOnce);
             }
             AgentEvent::Finding(finding) => findings.push(finding),
@@ -89,6 +91,11 @@ fn review_run_streams_tools_permission_and_findings() {
     assert_eq!(
         permission_command.as_deref(),
         Some("cargo test -p review --lib thread::")
+    );
+    assert_eq!(
+        permission_kind,
+        Some(ToolKind::Execute),
+        "a request without a kind takes it from its tool call"
     );
     assert_eq!(plans.len(), 3);
     assert_eq!(plans[0][0].status, PlanStatus::InProgress);

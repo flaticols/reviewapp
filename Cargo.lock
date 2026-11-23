@@ -203,6 +203,7 @@ dependencies = [
  "git_worktree",
  "gpui-kit",
  "markdown_ui",
+ "openai_account",
  "pr_model",
  "review_model",
  "settings_model",
@@ -301,6 +302,7 @@ dependencies = [
  "github_api",
  "gpui-kit",
  "keychain",
+ "openai_account",
  "pr_cache",
  "pr_model",
  "review_model",
@@ -6201,6 +6203,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "openai_account"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures",
+ "getrandom 0.3.4",
+ "keychain",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "smol",
+ "ureq",
+]
+
+[[package]]
 name = "openssl-probe"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7603,6 +7621,7 @@ dependencies = [
  "fixtures",
  "github_api",
  "gpui-kit",
+ "openai_account",
  "pr_actions_ui",
  "pr_list_ui",
  "pr_model",
@@ -7854,6 +7873,7 @@ dependencies = [
  "app_state_ui",
  "github_auth_ui",
  "gpui-kit",
+ "openai_account",
  "settings_model",
  "widgets_ui",
 ]
@@ -10859,6 +10879,7 @@ dependencies = [
  "github_api",
  "gpui-kit",
  "haptics_ui",
+ "openai_account",
  "pr_actions_ui",
  "pr_cache",
  "pr_list_ui",

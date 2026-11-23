@@ -404,9 +404,22 @@ pub fn ask_about_lines(
     }
     let choices = SessionChoices::new(agent.model.clone(), agent.effort.clone())
         .asking_before_commands(preferences.ask_before_commands);
+    let chatgpt_env = match crate::chatgpt::env(&agent, cx) {
+        Ok(env) => env,
+        Err(error) => {
+            window.push_notification(
+                gpui_kit::component::notification::Notification::error(error),
+                cx,
+            );
+            return None;
+        }
+    };
     let mut request = ReviewRequest::new(launch_command(&agent), cwd, question_prompt(&input))
         .with_env("PATH", tool_path::path_env())
         .with_choices(choices);
+    for (name, value) in chatgpt_env {
+        request = request.with_env(name, value);
+    }
     if let Some(program) = options.findings_server.clone() {
         request = request.with_findings_server(program);
     }

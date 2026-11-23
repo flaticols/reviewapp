@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+openai_account.workspace = true
 markdown_ui.workspace = true
 tool_path.workspace = true
 gpui-kit.workspace = true

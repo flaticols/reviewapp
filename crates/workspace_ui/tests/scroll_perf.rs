@@ -79,6 +79,7 @@ fn scrolling_a_large_pull_request(cx: &mut TestAppContext) {
         settings_path: None,
         clone_statuses: sample.clone_statuses,
         cache: None,
+        chatgpt: None,
     };
     cx.update(|cx| {
         gpui_kit::init(cx);

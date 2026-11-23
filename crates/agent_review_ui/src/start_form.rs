@@ -3,8 +3,9 @@ use std::path::PathBuf;
 
 use acp_client::{
     AgentSetting, PromptInput, ReviewDepth, ReviewRequest, ReviewScope, SessionChoices,
-    SettingKind, review_prompt, unified_patch,
+    SettingChoice, SettingKind, review_prompt, unified_patch,
 };
+use app_state_ui::ChatGptState;
 use app_state_ui::StoresExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -22,7 +23,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight, Global,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
     div, prelude::FluentBuilder as _,
 };
 use pr_model::PullRequestKey;
@@ -59,6 +61,11 @@ enum SettingsState {
     Loading,
     Ready(Vec<AgentSetting>),
     Failed(String),
+    /// A Codex agent before ChatGPT plan use is granted; `enable_plan` when signed in
+    /// without it.
+    NeedsChatGpt {
+        enable_plan: bool,
+    },
 }
 
 /// Settings read from agents this run of the app, by agent id and the model they were
@@ -92,6 +99,17 @@ impl StartReviewForm {
         let agent_select =
             cx.new(|cx| SelectState::new(names, default_ix.map(IndexPath::new), window, cx));
         cx.observe(&agent_select, |_, _, cx| cx.notify()).detach();
+        let chatgpt = cx.stores().chatgpt().clone();
+        cx.observe_in(&chatgpt, window, |this, _, window, cx| {
+            if this
+                .selected_agent(cx)
+                .is_some_and(AgentConfig::uses_chatgpt)
+            {
+                this.load_settings(window, cx);
+            }
+        })
+        .detach();
+        chatgpt.update(cx, |chatgpt, cx| chatgpt.refresh(cx));
         cx.subscribe_in(
             &agent_select,
             window,
@@ -141,6 +159,31 @@ impl StartReviewForm {
             self.show_settings(SettingsState::Ready(Vec::new()), window, cx);
             return;
         };
+        // Codex spends the ChatGPT plan, so the account's models stand in for asking the
+        // agent; they are the values the Codex adapter takes.
+        if agent.uses_chatgpt() {
+            let chatgpt = cx.stores().chatgpt().read(cx);
+            let state = match chatgpt.state() {
+                ChatGptState::SignedIn if !chatgpt.status().models.is_empty() => {
+                    Some(SettingsState::Ready(chatgpt_settings(
+                        &chatgpt.status().models,
+                        self.model.as_deref(),
+                    )))
+                }
+                ChatGptState::SignedOut | ChatGptState::Failed(_) => {
+                    Some(SettingsState::NeedsChatGpt { enable_plan: false })
+                }
+                ChatGptState::PlanNotEnabled => {
+                    Some(SettingsState::NeedsChatGpt { enable_plan: true })
+                }
+                ChatGptState::Checking | ChatGptState::SigningIn => Some(SettingsState::Loading),
+                ChatGptState::SignedIn | ChatGptState::Unavailable => None,
+            };
+            if let Some(state) = state {
+                self.show_settings(state, window, cx);
+                return;
+            }
+        }
         let cache_key = (agent.id.clone(), self.model.clone());
         if let Some(cached) = cx
             .try_global::<AgentSettingsCache>()
@@ -495,10 +538,20 @@ pub fn start_review(
         .ask_before_commands;
     let choices =
         SessionChoices::new(agent.model.clone(), agent.effort.clone()).asking_before_commands(ask);
+    let chatgpt_env = match crate::chatgpt::env(&agent, cx) {
+        Ok(env) => env,
+        Err(error) => {
+            window.push_notification(Notification::error(error), cx);
+            return false;
+        }
+    };
     let mut request = ReviewRequest::new(launch_command(&agent), cwd, prompt)
         .with_env("PATH", path)
         .with_choices(choices)
         .with_follow_ups();
+    for (name, value) in chatgpt_env {
+        request = request.with_env(name, value);
+    }
     if let Some(program) = options.findings_server {
         request = request.with_findings_server(program);
     }
@@ -528,6 +581,48 @@ pub(crate) fn launch_command(agent: &AgentConfig) -> String {
 
 /// The value to show for `setting`: `saved` when the agent still offers it, else the
 /// agent's own default.
+/// Model and Effort from a ChatGPT account's models: every model, and the efforts of
+/// `chosen`, else of the account's default model.
+fn chatgpt_settings(models: &[openai_account::Model], chosen: Option<&str>) -> Vec<AgentSetting> {
+    let Some(default) = models.iter().find(|m| m.is_default).or(models.first()) else {
+        return Vec::new();
+    };
+    let model = chosen
+        .and_then(|id| models.iter().find(|m| m.id == id))
+        .unwrap_or(default);
+    let mut settings = vec![AgentSetting::new(
+        "model",
+        "Model",
+        SettingKind::Model,
+        default.id.clone(),
+        models
+            .iter()
+            .map(|m| SettingChoice::new(m.id.clone(), m.name.clone()))
+            .collect(),
+    )];
+    if let Some(first) = model.efforts.first() {
+        let current = model
+            .default_effort
+            .clone()
+            .filter(|value| model.efforts.iter().any(|e| &e.value == value))
+            .unwrap_or_else(|| first.value.clone());
+        settings.push(AgentSetting::new(
+            "reasoning_effort",
+            "Reasoning effort",
+            SettingKind::Effort,
+            current,
+            model
+                .efforts
+                .iter()
+                .map(|e| {
+                    SettingChoice::new(e.value.clone(), openai_account::effort_label(&e.value))
+                })
+                .collect(),
+        ));
+    }
+    settings
+}
+
 fn pick(setting: &AgentSetting, saved: Option<&str>) -> String {
     saved
         .filter(|value| setting.offers(value))
@@ -877,6 +972,40 @@ impl StartReviewForm {
                 .into_any_element()
         };
         let (model, effort) = match &self.settings {
+            SettingsState::NeedsChatGpt { enable_plan } => {
+                let enable_plan = *enable_plan;
+                return v_flex()
+                    .gap_1p5()
+                    .child(
+                        Label::new("Model")
+                            .text_ui()
+                            .font_weight(FontWeight::MEDIUM),
+                    )
+                    .child(div().text_meta().text_color(muted).child(if enable_plan {
+                        "Enable ChatGPT plan use to pick a model and effort and review on your plan."
+                    } else {
+                        "Continue with ChatGPT to pick a model and effort and review on your plan."
+                    }))
+                    .child(
+                        h_flex().child(
+                            Button::new("start-form-sign-in-chatgpt")
+                                .outline()
+                                .small()
+                                .label(if enable_plan {
+                                    "Enable ChatGPT plan"
+                                } else {
+                                    "Continue with ChatGPT"
+                                })
+                                .on_click(move |_, _, cx| {
+                                    cx.stores()
+                                        .chatgpt()
+                                        .clone()
+                                        .update(cx, |chatgpt, cx| chatgpt.sign_in(enable_plan, cx))
+                                }),
+                        ),
+                    )
+                    .into_any_element();
+            }
             SettingsState::Failed(error) => {
                 return v_flex()
                     .gap_1p5()
@@ -911,11 +1040,43 @@ impl StartReviewForm {
                     .unwrap_or_else(|| note("Not adjustable for this model".into())),
             ),
         };
-        h_flex()
+        let pickers = h_flex()
             .gap_3()
             .items_start()
             .child(column("Model", model))
-            .child(column("Effort", effort))
+            .child(column("Effort", effort));
+        let chatgpt = cx.stores().chatgpt().read(cx);
+        let on_plan = self
+            .selected_agent(cx)
+            .is_some_and(AgentConfig::uses_chatgpt)
+            && chatgpt.is_signed_in();
+        v_flex()
+            .gap_1p5()
+            .child(pickers)
+            .when(on_plan, |this| {
+                this.child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .id("start-form-chatgpt-plan")
+                                .aria_label(SharedString::from("Using ChatGPT plan"))
+                                .test_support()
+                                .text_meta()
+                                .text_color(muted)
+                                .child("Using ChatGPT plan"),
+                        )
+                        .child(
+                            Button::new("start-form-manage-usage")
+                                .ghost()
+                                .xsmall()
+                                .label("Manage usage")
+                                .on_click(|_, _, cx| {
+                                    cx.open_url("https://chatgpt.com/settings/usage")
+                                }),
+                        ),
+                )
+            })
             .into_any_element()
     }
 }

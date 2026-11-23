@@ -159,6 +159,14 @@ impl AgentConfig {
         }
     }
 
+    /// Whether the agent is Codex over ACP, which spends the ChatGPT plan Codex is signed
+    /// in with.
+    pub fn uses_chatgpt(&self) -> bool {
+        std::iter::once(&self.command)
+            .chain(&self.args)
+            .any(|word| word.contains("codex-acp"))
+    }
+
     /// Sets the agent's own binary.
     pub fn with_binary(mut self, binary: impl Into<PathBuf>) -> Self {
         self.binary = Some(binary.into());
@@ -237,7 +245,15 @@ fn split_words(line: &str) -> Vec<String> {
     words
 }
 
-/// The two agents Switchfold knows how to launch out of the box.
+/// The Codex ACP adapter, built on the Codex app-server. It signs in with the same
+/// ChatGPT account as the Codex CLI.
+pub const CODEX_ACP_PACKAGE: &str = "@agentclientprotocol/codex-acp@latest";
+
+/// The archived Codex adapter earlier versions launched. It rejects current models for
+/// ChatGPT accounts.
+const ARCHIVED_CODEX_ACP_PACKAGE: &str = "@zed-industries/codex-acp@latest";
+
+/// The agents Switchfold knows how to launch out of the box.
 pub fn default_agents(home: Option<&Path>) -> Vec<AgentConfig> {
     let home = home.map(Path::to_path_buf).unwrap_or_default();
     vec![
@@ -255,7 +271,7 @@ pub fn default_agents(home: Option<&Path>) -> Vec<AgentConfig> {
             "codex",
             "Codex",
             "npx",
-            vec!["-y".into(), "@zed-industries/codex-acp@latest".into()],
+            vec!["-y".into(), CODEX_ACP_PACKAGE.into()],
         ),
         AgentConfig::new(
             "gemini-cli",
@@ -399,6 +415,11 @@ pub struct Preferences {
     pub ask_before_commands: bool,
     /// Lets agents run shell commands that only read without asking.
     pub allow_read_only_commands: bool,
+    /// The one-time "You're using your ChatGPT plan" message was shown.
+    pub chatgpt_plan_welcomed: bool,
+    /// Lets agents use tools they report as reading or searching files without asking.
+    /// Fetching from the network and running commands are not covered.
+    pub allow_read_tools: bool,
     pub agents_post_directly: bool,
     pub share_discussion_with_agents: bool,
     pub zed_command: String,
@@ -608,6 +629,8 @@ impl Default for Preferences {
             remove_worktree_after_merge: false,
             ask_before_commands: true,
             allow_read_only_commands: false,
+            allow_read_tools: false,
+            chatgpt_plan_welcomed: false,
             agents_post_directly: false,
             share_discussion_with_agents: true,
             zed_command: "/usr/local/bin/zed".into(),
@@ -686,6 +709,19 @@ impl SettingsFile {
         }
     }
 
+    /// Moves agents still launching the archived Codex adapter to the current one. A
+    /// command the user edited is left alone. Returns whether anything changed.
+    pub fn migrate_agents(&mut self) -> bool {
+        let mut changed = false;
+        for agent in &mut self.agents {
+            if agent.command == "npx" && agent.args == ["-y", ARCHIVED_CODEX_ACP_PACKAGE] {
+                agent.args = vec!["-y".into(), CODEX_ACP_PACKAGE.into()];
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Adds the built-in agents this file hasn't been offered yet. Returns whether
     /// anything changed and the file should be saved.
     pub fn offer_new_agents(&mut self, home: Option<&Path>) -> bool {
@@ -707,6 +743,30 @@ impl SettingsFile {
 #[cfg(test)]
 mod offered_agents_tests {
     use super::*;
+
+    #[test]
+    fn the_archived_codex_adapter_moves_to_the_current_one() {
+        let mut file: SettingsFile = serde_json::from_str(
+            r#"{"agents":[
+                {"id":"codex","name":"Codex","command":"npx","args":["-y","@zed-industries/codex-acp@latest"],"binary":null,"is_enabled":true,"model":"gpt-6.1-sol"},
+                {"id":"custom-1","name":"Pinned","command":"npx","args":["-y","@zed-industries/codex-acp@0.16.0"],"binary":null,"is_enabled":true}
+            ]}"#,
+        )
+        .expect("an old settings file still loads");
+        assert!(file.migrate_agents());
+        assert_eq!(file.agents[0].args, ["-y", CODEX_ACP_PACKAGE]);
+        assert_eq!(
+            file.agents[0].model.as_deref(),
+            Some("gpt-6.1-sol"),
+            "the chosen model stays"
+        );
+        assert_eq!(
+            file.agents[1].args,
+            ["-y", "@zed-industries/codex-acp@0.16.0"],
+            "a pinned command is the user's choice"
+        );
+        assert!(!file.migrate_agents(), "migrating twice changes nothing");
+    }
 
     #[test]
     fn new_built_in_agents_are_offered_once() {
