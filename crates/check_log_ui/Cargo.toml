@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+assist_ui.workspace = true
 gpui-kit.workspace = true
 app_state_ui.workspace = true
 pr_model.workspace = true

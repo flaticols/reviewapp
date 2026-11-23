@@ -712,7 +712,8 @@ async fn run(
 }
 
 /// Whether a tool call or permission request is for one of Switchfold's MCP tools, as
-/// agents title it: `Tool: switchfold/report_finding`, `mcp__switchfold__update_plan`.
+/// agents title it: `Tool: switchfold/report_finding`, `mcp__switchfold__update_plan`,
+/// or codex-acp 2.10's `mcp.switchfold.update_plan`.
 /// Only those exact titles count: a title merely mentioning `switchfold/`, such as a
 /// command run in `~/.switchfold/review-worktrees`, must still ask the reviewer.
 fn is_own_tool(title: &str) -> bool {
@@ -727,6 +728,7 @@ fn is_own_tool(title: &str) -> bool {
         title == format!("Tool: switchfold/{tool}")
             || title == format!("switchfold/{tool}")
             || title == format!("mcp__switchfold__{tool}")
+            || title == format!("mcp.switchfold.{tool}")
     })
 }
 
@@ -767,6 +769,11 @@ mod tests {
         assert!(is_own_tool("Tool: switchfold/report_finding"));
         assert!(is_own_tool("mcp__switchfold__update_plan"));
         assert!(is_own_tool("mcp__switchfold__suggest_comment"));
+        assert!(
+            is_own_tool("mcp.switchfold.update_plan"),
+            "codex-acp 2.10 titles them this way"
+        );
+        assert!(!is_own_tool("mcp.switchfold.update_plan && rm -rf ~"));
         assert!(!is_own_tool("Run cargo test"));
         assert!(!is_own_tool(
             "cd /Users/me/.switchfold/review-worktrees/app-pr-7 && rm -rf ~"

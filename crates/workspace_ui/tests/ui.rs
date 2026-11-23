@@ -3426,8 +3426,8 @@ fn the_wrap_switch_wraps_long_diff_lines(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        // Settings navigation rows are section-group-row; Appearance is the fifth.
-        window.click("0-0-4", cx);
+        // Settings navigation rows are section-group-row; Appearance is the sixth.
+        window.click("0-0-5", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -3767,8 +3767,8 @@ fn the_keyboard_page_lists_the_trackpad_gestures(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        // Settings navigation rows are section-group-row; Keyboard is the sixth.
-        window.click("0-0-5", cx);
+        // Settings navigation rows are section-group-row; Keyboard is the seventh.
+        window.click("0-0-6", cx);
     })
     .unwrap();
     cx.run_until_parked();

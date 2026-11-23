@@ -46,6 +46,17 @@ const CONTEXT: &str = "PullRequestList";
 /// A row's height in rem: the 3.5 rem item under the 0.125 rem gap that separates rows.
 const ROW_REMS: f32 = 3.625;
 
+/// Whether rows carry ChatGPT's one-line summaries.
+fn summaries_on(cx: &App) -> bool {
+    cx.stores()
+        .settings()
+        .read(cx)
+        .preferences()
+        .chatgpt_assist
+        .inbox_summaries
+        && cx.stores().chatgpt().read(cx).is_signed_in()
+}
+
 /// A group header's height in rem.
 const GROUP_HEADER_REMS: f32 = 2.25;
 
@@ -120,6 +131,9 @@ impl PullRequestList {
         ];
         if let Some(triage) = triage_ui::TriageStoreExt::triage(&**cx) {
             subscriptions.push(cx.observe(&triage, |_, _, cx| cx.notify()));
+        }
+        if let Some(assist) = assist_ui::AssistExt::assist(&**cx) {
+            subscriptions.push(cx.observe(&assist, |_, _, cx| cx.notify()));
         }
         Self {
             focus_handle: cx.focus_handle().tab_stop(true),
@@ -561,12 +575,15 @@ impl PullRequestList {
         }
 
         let rem = window.rem_size();
+        let summaries = summaries_on(cx);
         let sizes: Vec<Size<Pixels>> = self
             .entries(store, cx)
             .iter()
             .map(|entry| {
                 let height = if entry.is_header() {
                     GROUP_HEADER_REMS
+                } else if summaries {
+                    ROW_REMS + row::SUMMARY_REMS
                 } else {
                     ROW_REMS
                 };
@@ -590,6 +607,7 @@ impl PullRequestList {
 
     fn row_elements(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let view = cx.entity();
+        let summaries = summaries_on(cx);
         let store = cx.stores().pull_requests().read(cx);
         let now = store.now();
         self.entries(store, cx)
@@ -612,7 +630,11 @@ impl PullRequestList {
                 let agent_view = view.clone();
                 div()
                     .id(SharedString::from(format!("row-{}", pr.key.id())))
-                    .h(rems(ROW_REMS))
+                    .h(rems(if summaries {
+                        ROW_REMS + row::SUMMARY_REMS
+                    } else {
+                        ROW_REMS
+                    }))
                     .px_2()
                     .pt_0p5()
                     .context_menu(move |menu, _, cx| {
@@ -633,6 +655,15 @@ impl PullRequestList {
                     })
                     .child(
                         PullRequestRow::new(pr.clone(), now)
+                            .summary(summaries.then(|| {
+                                SharedString::from(
+                                    assist_ui::AssistExt::assist(&**cx)
+                                        .and_then(|assist| {
+                                            assist.read(cx).summary(&pr.key).map(str::to_string)
+                                        })
+                                        .unwrap_or_default(),
+                                )
+                            }))
                             .selected(self.selected.as_ref() == Some(&pr.key))
                             .triage(
                                 triage_ui::TriageStoreExt::triage(&**cx)

@@ -171,6 +171,13 @@ pub struct AgentFinding {
     pub line: u32,
     pub body: String,
     pub state: FindingState,
+    /// The finding this one was merged into as a duplicate; hidden while set, never
+    /// deleted.
+    #[serde(default)]
+    pub merged_into: Option<String>,
+    /// Other agents that reported the same problem, merged into this one.
+    #[serde(default)]
+    pub also_found_by: Vec<Actor>,
 }
 
 impl AgentFinding {
@@ -189,7 +196,15 @@ impl AgentFinding {
             line,
             body: body.into(),
             state: FindingState::Draft,
+            merged_into: None,
+            also_found_by: Vec::new(),
         }
+    }
+
+    /// Whether this finding was merged into another as a duplicate. Merged findings
+    /// stay hidden, aren't counted and never post.
+    pub fn is_merged(&self) -> bool {
+        self.merged_into.is_some()
     }
 
     /// `hunk.rs:31`, the anchor as findings show it.

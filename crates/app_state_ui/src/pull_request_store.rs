@@ -480,6 +480,66 @@ impl PullRequestStore {
         });
     }
 
+    /// Merges each group of duplicate findings into its first: the others are hidden
+    /// behind it and their agents listed on it. Ids not found are skipped.
+    pub fn merge_findings(
+        &mut self,
+        key: &PullRequestKey,
+        groups: &[Vec<String>],
+        cx: &mut Context<Self>,
+    ) {
+        self.update_detail(key, cx, |detail| {
+            for group in groups {
+                let Some((primary, duplicates)) = group.split_first() else {
+                    continue;
+                };
+                let mut agents = Vec::new();
+                let mut added = false;
+                for finding in detail.findings.iter_mut() {
+                    if duplicates.contains(&finding.id) && finding.merged_into.is_none() {
+                        finding.merged_into = Some(primary.clone());
+                        agents.push(finding.agent.clone());
+                        if finding.state == FindingState::Added {
+                            finding.state = FindingState::Draft;
+                            added = true;
+                        }
+                        // A hidden duplicate must never post; the kept finding carries
+                        // the reviewer's choice instead.
+                    }
+                }
+                if let Some(finding) = detail.findings.iter_mut().find(|f| &f.id == primary) {
+                    if added && finding.state == FindingState::Draft {
+                        finding.state = FindingState::Added;
+                    }
+                    for agent in agents {
+                        if !finding.also_found_by.contains(&agent) && finding.agent != agent {
+                            finding.also_found_by.push(agent);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// Shows the findings merged into `primary_id` on their own again.
+    pub fn unmerge_findings(
+        &mut self,
+        key: &PullRequestKey,
+        primary_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_detail(key, cx, |detail| {
+            for finding in detail.findings.iter_mut() {
+                if finding.merged_into.as_deref() == Some(primary_id) {
+                    finding.merged_into = None;
+                }
+                if finding.id == primary_id {
+                    finding.also_found_by.clear();
+                }
+            }
+        });
+    }
+
     /// Replaces the text of an agent finding before it is posted.
     pub fn edit_finding(
         &mut self,
@@ -1099,7 +1159,7 @@ fn submission_for(
         detail
             .findings
             .iter()
-            .filter(|f| f.state == FindingState::Added)
+            .filter(|f| f.state == FindingState::Added && !f.is_merged())
             .map(|f| DraftComment::new(f.path.clone(), f.line, f.body.clone())),
     );
     ReviewSubmission::new(verdict, summary, new_comments, replies)
@@ -1134,7 +1194,7 @@ fn apply_submitted_review(
     let posted: Vec<AgentFinding> = detail
         .findings
         .iter()
-        .filter(|f| f.state == FindingState::Added)
+        .filter(|f| f.state == FindingState::Added && !f.is_merged())
         .cloned()
         .collect();
     for finding in posted {

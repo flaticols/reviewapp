@@ -70,11 +70,72 @@ impl ReviewThreadView {
         )
     }
 
+    /// ChatGPT's one-line summary and what the latest push changed, when either is on
+    /// and answered.
+    fn render_assist_summary(&self, cx: &gpui_kit::App) -> Option<AnyElement> {
+        let assist = assist_ui::AssistExt::assist(cx)?;
+        let wanted = cx
+            .stores()
+            .settings()
+            .read(cx)
+            .preferences()
+            .chatgpt_assist
+            .clone();
+        let assist = assist.read(cx);
+        let summary = wanted
+            .inbox_summaries
+            .then(|| assist.summary(&self.key).map(str::to_string))
+            .flatten();
+        let digest = wanted
+            .push_digest
+            .then(|| assist.digest(&self.key, cx))
+            .flatten();
+        if summary.is_none() && digest.is_none() {
+            return None;
+        }
+        let muted = cx.theme().muted_foreground;
+        Some(
+            v_flex()
+                .gap_1()
+                .px_2()
+                .child(SectionHeader::new("Summary · ChatGPT"))
+                .children(summary.map(|summary| {
+                    div()
+                        .id("inspector-summary")
+                        .aria_label(SharedString::from(summary.clone()))
+                        .test_support()
+                        .text_ui()
+                        .child(summary)
+                }))
+                .children(digest.map(|digest| {
+                    v_flex()
+                        .gap_0p5()
+                        .child(div().text_meta().text_color(muted).child(
+                            if digest.since_your_review {
+                                "Since your last review"
+                            } else {
+                                "Latest push"
+                            },
+                        ))
+                        .child(
+                            div()
+                                .id("inspector-digest")
+                                .aria_label(SharedString::from(digest.text.clone()))
+                                .test_support()
+                                .text_ui()
+                                .child(digest.text),
+                        )
+                }))
+                .into_any_element(),
+        )
+    }
+
     pub(crate) fn render_inspector(
         &self,
         detail: &PullRequestDetail,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let assist_summary = self.render_assist_summary(cx);
         let reviewers = detail.reviewers.iter().map(|reviewer| {
             let (suffix, state): (Option<&str>, AnyElement) = match reviewer.state {
                 ReviewerState::Approved => (
@@ -197,6 +258,7 @@ impl ReviewThreadView {
             .py_4()
             .px_2()
             .gap_5()
+            .children(assist_summary)
             .child(
                 v_flex()
                     .gap_0p5()

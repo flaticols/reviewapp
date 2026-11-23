@@ -1,7 +1,8 @@
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    Window, div,
     prelude::FluentBuilder as _, rems,
 };
 use theme_ui::TypographyExt as _;
@@ -47,7 +48,7 @@ impl SettingsPage {
 
 impl RenderOnce for SettingsPage {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        div().id(self.id).size_full().overflow_y_scroll().child(
+        div().id(self.id).test_support().size_full().overflow_y_scroll().child(
             v_flex()
                 .w_full()
                 // The design's 680 px column plus the page's leading and trailing padding.

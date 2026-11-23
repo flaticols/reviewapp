@@ -151,7 +151,7 @@ impl ReviewThreadView {
             detail
                 .findings
                 .iter()
-                .filter(|finding| finding.state == FindingState::Draft)
+                .filter(|finding| finding.state == FindingState::Draft && !finding.is_merged())
                 .map(|finding| {
                     let rated = crate::triage::finding(&self.key, &finding.id, cx);
                     ThreadRow {

@@ -28,6 +28,18 @@ enum Scene {
     StartCodexChatGpt,
     /// Review with an agent for Codex before signing in with ChatGPT.
     StartCodexSignedOut,
+    /// Settings › ChatGPT with features on.
+    ChatGptSettings,
+    /// The inbox with ChatGPT's one-line summaries.
+    InboxSummaries,
+    /// The review's right sidebar with ChatGPT's summary and push digest.
+    ReviewSummary,
+    /// A failed check's log, explained by ChatGPT.
+    CheckExplained,
+    /// Review with an agent, with ChatGPT's suggestion.
+    SuggestedReview,
+    /// A finding two agents reported, merged into one card.
+    MergedFindings,
     /// The bell's list of agent reviews, open over two running reviews.
     BellReviews,
     Thread,
@@ -115,7 +127,13 @@ enum Scene {
 }
 
 impl Scene {
-    const ALL: [Scene; 52] = [
+    const ALL: [Scene; 58] = [
+        Self::MergedFindings,
+        Self::ChatGptSettings,
+        Self::InboxSummaries,
+        Self::ReviewSummary,
+        Self::CheckExplained,
+        Self::SuggestedReview,
         Self::AccountsChatGpt,
         Self::StartCodexChatGpt,
         Self::StartCodexSignedOut,
@@ -209,6 +227,12 @@ impl Scene {
             Self::AccountsChatGpt => "07h-accounts-chatgpt",
             Self::StartCodexChatGpt => "05d-start-codex-chatgpt",
             Self::StartCodexSignedOut => "05e-start-codex-signed-out",
+            Self::ChatGptSettings => "07i-chatgpt",
+            Self::InboxSummaries => "01i-inbox-summaries",
+            Self::ReviewSummary => "02v-review-summary",
+            Self::CheckExplained => "04b-check-explained",
+            Self::SuggestedReview => "05g-suggested-review",
+            Self::MergedFindings => "05h-merged-findings",
             Self::BellReviews => "05f-bell-reviews",
             Self::Repositories => "07b-repositories",
             Self::Agents => "07c-agents",
@@ -305,9 +329,50 @@ fn render(
         if scene == Scene::SignIn {
             data.settings.accounts.clear();
         }
-        if !live && matches!(scene, Scene::AccountsChatGpt | Scene::StartCodexChatGpt) {
+        let assist_scene = matches!(
+            scene,
+            Scene::ChatGptSettings
+                | Scene::InboxSummaries
+                | Scene::ReviewSummary
+                | Scene::CheckExplained
+                | Scene::SuggestedReview
+        );
+        if !live
+            && (assist_scene || matches!(scene, Scene::AccountsChatGpt | Scene::StartCodexChatGpt))
+        {
             data.chatgpt = Some(Arc::new(
-                openai_account::ScriptedAccount::new(launch::sample_chatgpt_status()).signed_in(),
+                openai_account::ScriptedAccount::new(launch::sample_chatgpt_status())
+                    .with_responder(launch::sample_chatgpt_answer)
+                    .signed_in(),
+            ));
+        }
+        if assist_scene {
+            let assist = &mut data.settings.preferences.chatgpt_assist;
+            assist.inbox_summaries = true;
+            assist.push_digest = true;
+            assist.explain_checks = true;
+            assist.suggest_review = true;
+            assist.merge_findings = true;
+            data.settings.preferences.chatgpt_plan_welcomed = true;
+        }
+        if scene == Scene::CheckExplained {
+            let mut sample = fixtures::sample(pr_model::Timestamp::now(), &home);
+            for detail in sample
+                .details
+                .iter_mut()
+                .filter(|detail| detail.summary.key == featured())
+            {
+                for check in detail
+                    .checks
+                    .iter_mut()
+                    .filter(|check| check.id == fixtures::SNAPSHOT_CHECK_ID)
+                {
+                    *check = fixtures::snapshot_check(pr_model::CheckStatus::Failed, 62);
+                }
+            }
+            data.source = Arc::new(github_api::FixtureSource::new(
+                sample.pull_requests,
+                sample.details,
             ));
         }
         launch::install_stores(data, Some(home.clone()), cx);
@@ -470,6 +535,10 @@ fn render(
                 | Scene::StartAgent
                 | Scene::StartCodexChatGpt
                 | Scene::StartCodexSignedOut
+                | Scene::ReviewSummary
+                | Scene::CheckExplained
+                | Scene::SuggestedReview
+                | Scene::MergedFindings
                 | Scene::CheckLog
         );
         if matches!(scene, Scene::StartCodexChatGpt | Scene::StartCodexSignedOut) {
@@ -486,6 +555,7 @@ fn render(
         }
         let page = match scene {
             Scene::Accounts | Scene::AccountsChatGpt => Some(SettingsPageKind::Accounts),
+            Scene::ChatGptSettings => Some(SettingsPageKind::ChatGpt),
             Scene::Repositories => Some(SettingsPageKind::Repositories),
             Scene::Agents => Some(SettingsPageKind::AgentsAndEditor),
             Scene::Triage => Some(SettingsPageKind::Triage),
@@ -508,7 +578,47 @@ fn render(
             window,
             cx,
         ),
-        Scene::StartAgent | Scene::StartCodexChatGpt | Scene::StartCodexSignedOut => {
+        Scene::MergedFindings => {
+            use app_state_ui::StoresExt as _;
+            let store = cx.stores().pull_requests().clone();
+            let primary = store.read(cx).loaded_detail(&featured()).and_then(|detail| {
+                detail
+                    .findings
+                    .iter()
+                    .find(|finding| finding.path.ends_with("hunk.rs"))
+                    .cloned()
+            });
+            if let Some(primary) = primary {
+                let duplicate = review_model::AgentFinding::new(
+                    "codex-duplicate",
+                    review_model::Actor::agent("Codex"),
+                    primary.path.clone(),
+                    primary.line + 1,
+                    "Same race: render iterates the hunks while apply_push replaces them.",
+                );
+                store.update(cx, |store, cx| {
+                    store.add_finding(&featured(), duplicate, cx);
+                    store.merge_findings(&featured(), &[vec![primary.id.clone(), "codex-duplicate".into()]], cx);
+                });
+            }
+            if let Some(review) = workspace.read(cx).review_view(cx) {
+                review.update(cx, |review, cx| {
+                    review.show_filter(review_thread_ui::TimelineFilter::Unresolved, cx)
+                });
+            }
+        }
+        Scene::CheckExplained => {
+            check_log_ui::open(featured(), fixtures::SNAPSHOT_CHECK_ID.to_string(), window, cx);
+            if let Some(assist) = assist_ui::AssistExt::assist(cx) {
+                assist.update(cx, |assist, cx| {
+                    assist.explain(&featured(), fixtures::SNAPSHOT_CHECK_ID, cx)
+                });
+            }
+        }
+        Scene::StartAgent
+        | Scene::StartCodexChatGpt
+        | Scene::StartCodexSignedOut
+        | Scene::SuggestedReview => {
             if let Some(review) = workspace.read(cx).review_view(cx) {
                 review.update(cx, |review, cx| review.open_agent_review(window, cx));
             }

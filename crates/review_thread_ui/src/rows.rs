@@ -81,7 +81,7 @@ impl ReviewThreadView {
                 let mut findings: Vec<&review_model::AgentFinding> = detail
                     .findings
                     .iter()
-                    .filter(|f| f.state == review_model::FindingState::Draft)
+                    .filter(|f| f.state == review_model::FindingState::Draft && !f.is_merged())
                     .collect();
                 crate::triage::sort_findings(&self.key, &mut findings, cx);
                 findings

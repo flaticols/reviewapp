@@ -354,6 +354,9 @@ impl ReviewThreadView {
                 cx.notify();
             }));
         }
+        if let Some(assist) = assist_ui::AssistExt::assist(&**cx) {
+            subscriptions.push(cx.observe(&assist, |_: &mut Self, _, cx| cx.notify()));
+        }
         let list_state = ListState::new(0, ListAlignment::Top, px(800.));
         let this = cx.entity().downgrade();
         list_state.set_scroll_handler(move |_, _, cx| {

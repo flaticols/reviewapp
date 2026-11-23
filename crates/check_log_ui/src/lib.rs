@@ -12,7 +12,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _, rems,
+    Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
 };
 use pr_model::{CheckStatus, PullRequestKey, format_duration};
 use review_model::{CheckRun, CheckStep, LogLineKind};
@@ -26,6 +26,7 @@ pub struct CheckLogView {
     expanded: HashSet<String>,
     expanded_initialized: bool,
     _store: Subscription,
+    _assist: Option<Subscription>,
 }
 
 impl CheckLogView {
@@ -47,13 +48,116 @@ impl CheckLogView {
         if needs_log {
             store.update(cx, |store, cx| store.load_check_log(&key, &check_id, cx));
         }
+        let assist = assist_ui::AssistExt::assist(&**cx)
+            .map(|assist| cx.observe(&assist, |_, _, cx| cx.notify()));
         Self {
             key,
             check_id,
             expanded: HashSet::new(),
             expanded_initialized: false,
             _store: subscription,
+            _assist: assist,
         }
+    }
+
+    /// Explain with ChatGPT, or its answer once asked. Only for a failed check, while
+    /// the setting is on.
+    fn render_explanation(&self, check: &CheckRun, cx: &App) -> Option<gpui_kit::AnyElement> {
+        let wanted = cx
+            .stores()
+            .settings()
+            .read(cx)
+            .preferences()
+            .chatgpt_assist
+            .explain_checks;
+        if !wanted
+            || check.status != CheckStatus::Failed
+            || !cx.stores().chatgpt().read(cx).is_signed_in()
+        {
+            return None;
+        }
+        let assist = assist_ui::AssistExt::assist(cx)?;
+        let (key, check_id) = (self.key.clone(), check.id.clone());
+        // Explaining an empty log would spend a call on nothing and keep that answer.
+        let log_ready = check
+            .steps
+            .iter()
+            .any(|step| step.status == CheckStatus::Failed && !step.log.is_empty());
+        let ask = move |label: &'static str| {
+            let (key, check_id) = (key.clone(), check_id.clone());
+            Button::new("explain-check")
+                .outline()
+                .small()
+                .icon(IconName::Sparkles)
+                .label(label)
+                .disabled(!log_ready)
+                .on_click(move |_, _, cx| {
+                    if let Some(assist) = assist_ui::AssistExt::assist(cx) {
+                        assist.update(cx, |assist, cx| assist.explain(&key, &check_id, cx));
+                    }
+                })
+        };
+        let muted = cx.theme().muted_foreground;
+        Some(match assist.read(cx).explanation(&self.key, &check.id) {
+            None => h_flex()
+                .gap_2()
+                .child(ask("Explain with ChatGPT"))
+                .child(
+                    div()
+                        .text_meta()
+                        .text_color(muted)
+                        .child("Using ChatGPT plan"),
+                )
+                .into_any_element(),
+            Some(assist_ui::Asked::Asking) => div()
+                .text_ui()
+                .text_color(muted)
+                .child("Asking ChatGPT why it failed…")
+                .into_any_element(),
+            Some(assist_ui::Asked::Failed(error)) => h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .text_ui()
+                        .text_color(cx.theme().danger)
+                        .child(error.clone()),
+                )
+                .child(ask("Try again"))
+                .into_any_element(),
+            Some(assist_ui::Asked::Answered(explanation)) => v_flex()
+                .gap_1()
+                .p_3()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().muted.opacity(0.5))
+                .child(
+                    div()
+                        .text_meta()
+                        .text_color(muted)
+                        .child("ChatGPT · why it failed"),
+                )
+                .child(
+                    div()
+                        .id("check-explanation")
+                        .aria_label(SharedString::from(explanation.summary.clone()))
+                        .test_support()
+                        .text_ui()
+                        .child(explanation.summary.clone()),
+                )
+                .children(
+                    explanation
+                        .cause
+                        .clone()
+                        .map(|cause| div().text_ui().child(format!("Cause: {cause}"))),
+                )
+                .children(
+                    explanation
+                        .next_step
+                        .clone()
+                        .map(|next| div().text_ui().child(format!("Next: {next}"))),
+                )
+                .into_any_element(),
+        })
     }
 
     fn check(&self, cx: &App) -> Option<CheckRun> {
@@ -251,6 +355,7 @@ impl Render for CheckLogView {
                             }),
                     ),
             )
+            .children(self.render_explanation(&check, cx))
             .child(div().h_px().bg(cx.theme().border))
             .child({
                 let log_loading = cx

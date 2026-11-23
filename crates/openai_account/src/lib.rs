@@ -7,6 +7,7 @@
 
 mod codex_home;
 mod oauth;
+mod responses;
 mod secrets;
 mod status;
 
@@ -17,6 +18,7 @@ use futures::future::BoxFuture;
 
 pub use codex_home::{ACCESS_TOKEN_ENV, CODEX_HOME_ENV, write_codex_home};
 pub use oauth::{SignInWithChatGpt, SiwcConfig};
+pub use responses::{RespondError, ResponseRequest, json_object};
 pub use secrets::{FileSecrets, KeychainSecrets, Secrets};
 pub use status::{Access, Account, Effort, Model, Status, effort_label};
 
@@ -57,7 +59,14 @@ pub trait ChatGptBackend: Send + Sync + 'static {
     fn api_base(&self) -> String {
         "https://api.openai.com/v1".into()
     }
+    /// One answer from a model on the ChatGPT plan, read through to completion.
+    fn respond(&self, request: ResponseRequest)
+    -> BoxFuture<'static, Result<String, RespondError>>;
 }
+
+/// Answers a scripted account gives, for tests and screenshots.
+pub type ScriptedResponder =
+    Arc<dyn Fn(&ResponseRequest) -> Result<String, RespondError> + Send + Sync>;
 
 /// A ChatGPT account that signs in at once, for tests and screenshots. Starts signed out
 /// unless built [`signed_in`](Self::signed_in).
@@ -66,6 +75,8 @@ pub struct ScriptedAccount {
     signed_in: Status,
     state: Arc<Mutex<bool>>,
     auth_url: String,
+    responder: ScriptedResponder,
+    asked: Arc<Mutex<Vec<ResponseRequest>>>,
 }
 
 impl ScriptedAccount {
@@ -75,7 +86,23 @@ impl ScriptedAccount {
             signed_in,
             state: Arc::default(),
             auth_url: "https://auth.openai.com/api/accounts/authorize?scripted".into(),
+            responder: Arc::new(|_| Err(RespondError::Other("No scripted answer.".into()))),
+            asked: Arc::default(),
         }
+    }
+
+    /// Answers requests with `responder`.
+    pub fn with_responder(
+        mut self,
+        responder: impl Fn(&ResponseRequest) -> Result<String, RespondError> + Send + Sync + 'static,
+    ) -> Self {
+        self.responder = Arc::new(responder);
+        self
+    }
+
+    /// Every request asked so far, oldest first.
+    pub fn asked(&self) -> Vec<ResponseRequest> {
+        self.asked.lock().expect("asked lock").clone()
     }
 
     /// Starts signed in.
@@ -124,5 +151,18 @@ impl ChatGptBackend for ScriptedAccount {
     fn sign_out(&self) -> BoxFuture<'static, Result<SignedOut, String>> {
         *self.state.lock().expect("state lock") = false;
         futures::future::ready(Ok(SignedOut { revoked: true })).boxed()
+    }
+
+    fn respond(
+        &self,
+        request: ResponseRequest,
+    ) -> BoxFuture<'static, Result<String, RespondError>> {
+        let answer = if self.is_signed_in() {
+            self.asked.lock().expect("asked lock").push(request.clone());
+            (self.responder)(&request)
+        } else {
+            Err(RespondError::SignedOut)
+        };
+        futures::future::ready(answer).boxed()
     }
 }

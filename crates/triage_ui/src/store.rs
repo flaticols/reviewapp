@@ -59,6 +59,14 @@ enum Outcome {
 /// its setting is on.
 pub struct TriageStore {
     provider: Option<Arc<dyn TriageProvider>>,
+    /// Providers offered by id, such as TypeSafe once its key is read.
+    offered: HashMap<String, Arc<dyn TriageProvider>>,
+    /// Picks the provider from what is offered; without one, the provider settings name.
+    composer: Option<Composer>,
+    /// A provider was set directly, as tests do; offers don't replace it.
+    fixed: bool,
+    /// The key of the composed choice now running.
+    composed: Option<String>,
     results: Results,
     queue: VecDeque<Job>,
     queued: HashSet<String>,
@@ -68,6 +76,24 @@ pub struct TriageStore {
     path: Option<PathBuf>,
     save: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Picks the triage provider from the offered ones, by id, with a key that stays the
+/// same while the choice does: an unchanged key keeps the running provider and its queue.
+pub type Composer = std::rc::Rc<
+    dyn Fn(
+        &HashMap<String, Arc<dyn TriageProvider>>,
+        &App,
+    ) -> Option<(String, Arc<dyn TriageProvider>)>,
+>;
+
+/// A key for `provider` that changes only when it is replaced.
+pub fn provider_key(provider: &Arc<dyn TriageProvider>) -> String {
+    format!(
+        "{}@{:x}",
+        provider.id(),
+        Arc::as_ptr(provider) as *const () as usize
+    )
 }
 
 struct TriageGlobal(Entity<TriageStore>);
@@ -116,10 +142,17 @@ impl TriageStore {
                         PullRequestStoreEvent::DetailChanged(key) => this.scan_detail(key, cx),
                     },
                 ),
-                cx.observe(&settings, |this: &mut TriageStore, _, cx| this.rescan(cx)),
+                cx.observe(&settings, |this: &mut TriageStore, _, cx| {
+                    this.recompose(cx);
+                    this.rescan(cx)
+                }),
             ];
             TriageStore {
                 provider: None,
+                offered: HashMap::new(),
+                composer: None,
+                fixed: false,
+                composed: None,
                 results,
                 queue: VecDeque::new(),
                 queued: HashSet::new(),
@@ -135,13 +168,58 @@ impl TriageStore {
         store
     }
 
-    /// Uses `provider` from now on, or stops asking with `None`. Answers already given
-    /// stay until what they're about changes.
+    /// Uses `provider` from now on, ignoring offers, or stops asking with `None`.
+    /// Answers already given stay until what they're about changes.
     pub fn set_provider(
         &mut self,
         provider: Option<Arc<dyn TriageProvider>>,
         cx: &mut Context<Self>,
     ) {
+        self.fixed = provider.is_some();
+        self.use_provider(provider, cx);
+    }
+
+    /// Offers `provider` under `id`, or withdraws it with `None`, and picks again.
+    pub fn offer(
+        &mut self,
+        id: &str,
+        provider: Option<Arc<dyn TriageProvider>>,
+        cx: &mut Context<Self>,
+    ) {
+        match provider {
+            Some(provider) => self.offered.insert(id.to_string(), provider),
+            None => self.offered.remove(id),
+        };
+        self.recompose(cx);
+    }
+
+    /// Picks the provider with `composer` from now on.
+    pub fn set_composer(&mut self, composer: Composer, cx: &mut Context<Self>) {
+        self.composer = Some(composer);
+        self.recompose(cx);
+    }
+
+    /// Picks the provider again, after the offers or the settings changed.
+    pub fn recompose(&mut self, cx: &mut Context<Self>) {
+        if self.fixed {
+            return;
+        }
+        let choice = match &self.composer {
+            Some(composer) => composer(&self.offered, cx),
+            None => self
+                .offered
+                .get(&Self::settings(cx).provider)
+                .map(|provider| (provider_key(provider), provider.clone())),
+        };
+        let key = choice.as_ref().map(|(key, _)| key.clone());
+        if key == self.composed {
+            return;
+        }
+        self.composed = key;
+        self.use_provider(choice.map(|(_, provider)| provider), cx);
+    }
+
+    fn use_provider(&mut self, provider: Option<Arc<dyn TriageProvider>>, cx: &mut Context<Self>) {
         self.provider = provider;
         self.queue.clear();
         self.queued.clear();
@@ -254,7 +332,11 @@ impl TriageStore {
         };
         let mut jobs = Vec::new();
         if settings.findings {
-            for finding in &detail.findings {
+            for finding in detail
+                .findings
+                .iter()
+                .filter(|finding| !finding.is_merged())
+            {
                 let input = inputs::finding(detail, finding);
                 let Some(fingerprint) = self.fingerprint(input.fingerprint()) else {
                     continue;

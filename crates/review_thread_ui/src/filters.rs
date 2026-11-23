@@ -45,7 +45,7 @@ pub fn unresolved_count(detail: &PullRequestDetail) -> usize {
         + detail
             .findings
             .iter()
-            .filter(|finding| finding.state == FindingState::Draft)
+            .filter(|finding| finding.state == FindingState::Draft && !finding.is_merged())
             .count()
 }
 
@@ -82,7 +82,7 @@ pub fn items(detail: &PullRequestDetail, filter: TimelineFilter) -> Vec<Timeline
         TimelineFilter::Unresolved => detail
             .findings
             .iter()
-            .filter(|finding| finding.state == FindingState::Draft)
+            .filter(|finding| finding.state == FindingState::Draft && !finding.is_merged())
             .map(|finding| TimelineItem::Finding {
                 id: finding.id.clone(),
             })

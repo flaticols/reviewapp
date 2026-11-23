@@ -696,6 +696,10 @@ impl ReviewThreadView {
 
     fn render_finding(&mut self, finding: &AgentFinding, cx: &mut Context<Self>) -> AnyElement {
         let id = finding.id.clone();
+        // A duplicate merged into another finding shows through that one's card.
+        if finding.merged_into.is_some() {
+            return div().into_any_element();
+        }
         if finding.state == FindingState::Dismissed {
             return h_flex()
                 .gap_2()
@@ -833,6 +837,45 @@ impl ReviewThreadView {
                         this.child(StatusTag::new(Tone::Neutral, "Likely noise"))
                     }),
             )
+            .when(!finding.also_found_by.is_empty(), |this| {
+                let names = finding
+                    .also_found_by
+                    .iter()
+                    .map(|agent| agent.display_name().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let label = SharedString::from(format!("Also found by {names}"));
+                let unmerge_id = id.clone();
+                this.child(
+                    h_flex()
+                        .pl_8()
+                        .gap_2()
+                        .text_meta()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(
+                            gpui_kit::StatefulInteractiveElement::aria_label(
+                                div().id(SharedString::from(format!("also-found-{id}"))),
+                                label.clone(),
+                            )
+                            .test_support()
+                            .child(label),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("unmerge-{id}")))
+                                .ghost()
+                                .xsmall()
+                                .label("Unmerge")
+                                .tooltip("Show each agent’s finding on its own again")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let key = this.key.clone();
+                                    let primary = unmerge_id.clone();
+                                    cx.stores().pull_requests().clone().update(cx, |store, cx| {
+                                        store.unmerge_findings(&key, &primary, cx)
+                                    });
+                                })),
+                        ),
+                )
+            })
             .child(match editing {
                 Some(input) => div()
                     .pl_8()

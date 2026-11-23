@@ -39,7 +39,7 @@ impl PendingSummary {
             findings: detail
                 .findings
                 .iter()
-                .filter(|finding| finding.state == FindingState::Added)
+                .filter(|finding| finding.state == FindingState::Added && !finding.is_merged())
                 .count(),
         }
     }

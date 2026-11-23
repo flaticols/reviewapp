@@ -124,7 +124,7 @@ impl SubmitReviewForm {
         let findings = detail
             .findings
             .iter()
-            .filter(|finding| finding.state == FindingState::Added)
+            .filter(|finding| finding.state == FindingState::Added && !finding.is_merged())
             .count();
         if comments == 0 && findings == 0 {
             return None;

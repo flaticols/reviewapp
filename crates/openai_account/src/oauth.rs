@@ -117,6 +117,8 @@ pub struct SignInWithChatGpt {
     config: SiwcConfig,
     secrets: Arc<dyn Secrets>,
     http: ureq::Agent,
+    /// For streamed answers, which outlast `http`'s overall timeout.
+    streaming: ureq::Agent,
     /// Refresh tokens rotate, so two renewals must not race.
     renewing: Arc<Mutex<()>>,
 }
@@ -133,6 +135,7 @@ impl SignInWithChatGpt {
             config,
             secrets,
             http,
+            streaming: crate::responses::streaming_agent(),
             renewing: Arc::default(),
         }
     }
@@ -620,6 +623,27 @@ impl ChatGptBackend for SignInWithChatGpt {
 
     fn api_base(&self) -> String {
         self.config.api_base.clone()
+    }
+
+    fn respond(
+        &self,
+        request: crate::ResponseRequest,
+    ) -> BoxFuture<'static, Result<String, crate::RespondError>> {
+        let this = self.clone();
+        smol::unblock(move || {
+            let access = this
+                .current()
+                .map_err(crate::RespondError::Other)?
+                .and_then(|credentials| credentials.access())
+                .ok_or(crate::RespondError::SignedOut)?;
+            crate::responses::respond(
+                &this.streaming,
+                &this.config.api_base,
+                access.token(),
+                &request,
+            )
+        })
+        .boxed()
     }
 }
 

@@ -30,8 +30,8 @@ struct KeyState {
 
 impl Global for KeyState {}
 
-/// Reads the saved key off the UI thread, then keeps the triage store's provider in
-/// step with the key, the chosen provider and the model.
+/// Reads the saved key off the UI thread, then keeps TypeSafe offered to the triage
+/// store with the current key and model. The store picks which offered provider runs.
 pub fn init(cx: &mut App) {
     cx.set_global(KeyState::default());
     let read = cx.background_spawn(async { keychain::read_api_key(PROVIDER_ID) });
@@ -69,9 +69,9 @@ fn apply(cx: &mut App) {
         return;
     }
     let preferences = cx.stores().settings().read(cx).preferences();
-    let wanted = (preferences.triage.provider == PROVIDER_ID)
-        .then(|| state.key.clone())
-        .flatten()
+    let wanted = state
+        .key
+        .clone()
         .map(|key| (key, preferences.typesafe.model.clone()));
     if state.applied.as_ref() == Some(&wanted) {
         return;
@@ -81,6 +81,6 @@ fn apply(cx: &mut App) {
         Arc::new(TypeSafeProvider::new(Client::new(key, model))) as Arc<dyn TriageProvider>
     });
     if let Some(store) = cx.triage() {
-        store.update(cx, |store, cx| store.set_provider(provider, cx));
+        store.update(cx, |store, cx| store.offer(PROVIDER_ID, provider, cx));
     }
 }

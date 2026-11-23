@@ -80,6 +80,12 @@ impl ChatGptStore {
         self.status.access.as_ref().filter(|_| self.is_signed_in())
     }
 
+    /// The sign-in the app's other ChatGPT features ask through. One instance for the
+    /// whole app: refresh tokens rotate, and its lock keeps renewals from racing.
+    pub fn backend(&self) -> Option<Arc<dyn ChatGptBackend>> {
+        self.backend.clone().filter(|_| self.is_signed_in())
+    }
+
     /// The Responses API base a review's Codex sends to.
     pub fn api_base(&self) -> Option<String> {
         self.backend.as_ref().map(|backend| backend.api_base())
@@ -149,13 +155,16 @@ impl ChatGptStore {
                     continue;
                 };
                 let renewed = cx.background_spawn(backend.access()).await;
-                let updated = this.update(cx, |this, cx| {
-                    match renewed {
-                        Ok(Some(access)) => this.status.access = Some(access),
-                        Ok(None) => this.show(Ok(Status::default()), cx),
-                        Err(error) => this.show(Err(error), cx),
+                // Most checks find the token still good; only a change is news.
+                let updated = this.update(cx, |this, cx| match renewed {
+                    Ok(Some(access)) => {
+                        if this.status.access.as_ref() != Some(&access) {
+                            this.status.access = Some(access);
+                            cx.notify();
+                        }
                     }
-                    cx.notify();
+                    Ok(None) => this.show(Ok(Status::default()), cx),
+                    Err(error) => this.show(Err(error), cx),
                 });
                 if updated.is_err() {
                     break;

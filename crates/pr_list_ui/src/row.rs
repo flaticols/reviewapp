@@ -64,7 +64,13 @@ pub struct PullRequestRow {
     triage: Option<PullRequestRisk>,
     repo_color: Option<Hsla>,
     on_click: Option<ClickHandler>,
+    /// A one-line summary under the meta line; `Some` even when empty, to keep the
+    /// rows of a summarized list the same height.
+    summary: Option<SharedString>,
 }
+
+/// Extra height a row takes for its summary line.
+pub const SUMMARY_REMS: f32 = 1.25;
 
 impl PullRequestRow {
     /// A row for `pull_request`, with ages measured against `now`.
@@ -76,7 +82,14 @@ impl PullRequestRow {
             triage: None,
             repo_color: None,
             on_click: None,
+            summary: None,
         }
+    }
+
+    /// Shows `summary` on a line of its own; an empty one keeps the space.
+    pub fn summary(mut self, summary: Option<SharedString>) -> Self {
+        self.summary = summary;
+        self
     }
 
     /// Shows the row as the list's selection.
@@ -124,7 +137,13 @@ impl RenderOnce for PullRequestRow {
         ListItem::new(SharedString::from(pr.key.id()))
             .selected(self.selected)
             .accessibility_label(label)
-            .h(rems(3.5))
+            .h(rems(
+                3.5 + if self.summary.is_some() {
+                    SUMMARY_REMS
+                } else {
+                    0.
+                },
+            ))
             .px_3()
             .rounded(cx.theme().radius)
             .border_1()
@@ -159,6 +178,9 @@ impl RenderOnce for PullRequestRow {
                                     )
                                     .children(self.triage.map(|triage| {
                                         div()
+                                            .id(SharedString::from(format!("kind:{}", pr.key.id())))
+                                            .aria_label(SharedString::from(triage.kind.label()))
+                                            .test_support()
                                             .flex_shrink_0()
                                             .text_meta()
                                             .text_color(muted)
@@ -182,10 +204,7 @@ impl RenderOnce for PullRequestRow {
                                     )
                                     .child(
                                         div()
-                                            .id(SharedString::from(format!(
-                                                "repo:{}",
-                                                pr.key.id()
-                                            )))
+                                            .id(SharedString::from(format!("repo:{}", pr.key.id())))
                                             .aria_label(repo_name.clone())
                                             .test_support()
                                             .flex_shrink_0()
@@ -222,7 +241,20 @@ impl RenderOnce for PullRequestRow {
                                             },
                                         )
                                     })),
-                            ),
+                            )
+                            .when_some(self.summary.clone(), |this, summary| {
+                                this.child(
+                                    div()
+                                        .id(SharedString::from(format!("summary:{}", pr.key.id())))
+                                        .aria_label(summary.clone())
+                                        .test_support()
+                                        .min_w_0()
+                                        .text_meta()
+                                        .text_color(muted)
+                                        .truncate()
+                                        .child(summary),
+                                )
+                            }),
                     )
                     .child(
                         // Low and trivial risk stay quiet; the lane keeps the columns aligned.

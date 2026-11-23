@@ -141,7 +141,157 @@ impl StartReviewForm {
             _select_subscriptions: Vec::new(),
         };
         form.agent_changed(window, cx);
+        if let Some(assist) = assist_ui::AssistExt::assist(&**cx) {
+            cx.observe(&assist, |_, _, cx| cx.notify()).detach();
+        }
+        form.request_suggestion(cx);
         form
+    }
+
+    /// Asks ChatGPT how to review this pull request with the enabled agents, when that
+    /// feature is on. Codex offers the ChatGPT account's models; other agents are
+    /// suggested by name only.
+    fn request_suggestion(&self, cx: &mut Context<Self>) {
+        let Some(assist) = assist_ui::AssistExt::assist(&**cx) else {
+            return;
+        };
+        let chatgpt = cx.stores().chatgpt().read(cx);
+        let options: Vec<chatgpt_assist::ReviewOption> = self
+            .agents
+            .iter()
+            .map(|agent| {
+                let models = if agent.uses_chatgpt() && chatgpt.is_signed_in() {
+                    chatgpt
+                        .status()
+                        .models
+                        .iter()
+                        .map(|model| {
+                            (
+                                model.id.clone(),
+                                model
+                                    .efforts
+                                    .iter()
+                                    .map(|effort| effort.value.clone())
+                                    .collect(),
+                            )
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                chatgpt_assist::ReviewOption::new(agent.id.clone(), agent.name.clone(), models)
+            })
+            .collect();
+        let key = self.key.clone();
+        assist.update(cx, |assist, cx| assist.suggest(&key, options, cx));
+    }
+
+    /// Picks the suggested agent, model, effort and depth.
+    fn apply_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(assist_ui::Asked::Answered(suggestion)) = assist_ui::AssistExt::assist(&**cx)
+            .and_then(|assist| assist.read(cx).suggestion(&self.key).cloned())
+        else {
+            return;
+        };
+        let Some(ix) = self
+            .agents
+            .iter()
+            .position(|agent| agent.id == suggestion.agent_id)
+        else {
+            return;
+        };
+        self.agent_select.update(cx, |select, cx| {
+            select.set_selected_index(Some(IndexPath::new(ix)), window, cx)
+        });
+        if suggestion.model.is_some() {
+            self.model = suggestion.model.clone();
+            self.effort = suggestion.effort.clone();
+        }
+        self.depth = if suggestion.thorough {
+            ReviewDepth::Thorough
+        } else {
+            ReviewDepth::Quick
+        };
+        self.load_settings(window, cx);
+    }
+
+    /// The suggestion, once ChatGPT answered, with Apply.
+    fn render_suggestion(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let assist_ui::Asked::Answered(suggestion) = assist_ui::AssistExt::assist(&**cx)?
+            .read(cx)
+            .suggestion(&self.key)?
+            .clone()
+        else {
+            return None;
+        };
+        let agent = self
+            .agents
+            .iter()
+            .find(|agent| agent.id == suggestion.agent_id)?;
+        let chatgpt = cx.stores().chatgpt().read(cx);
+        let model = suggestion.model.as_ref().map(|id| {
+            chatgpt
+                .status()
+                .models
+                .iter()
+                .find(|model| &model.id == id)
+                .map(|model| model.name.clone())
+                .unwrap_or_else(|| id.clone())
+        });
+        let parts: Vec<String> = std::iter::once(agent.name.clone())
+            .chain(model)
+            .chain(
+                suggestion
+                    .effort
+                    .as_deref()
+                    .map(openai_account::effort_label),
+            )
+            .chain([if suggestion.thorough {
+                "Thorough"
+            } else {
+                "Quick"
+            }
+            .to_string()])
+            .collect();
+        let line = SharedString::from(format!("Suggested: {}", parts.join(" · ")));
+        let muted = cx.theme().muted_foreground;
+        Some(
+            h_flex()
+                .gap_2()
+                .p_2()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().muted.opacity(0.5))
+                .child(Icon::new(IconName::Sparkles).small().text_color(muted))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .id("start-form-suggestion")
+                                .aria_label(line.clone())
+                                .test_support()
+                                .text_ui()
+                                .child(line),
+                        )
+                        .child(
+                            div()
+                                .text_meta()
+                                .text_color(muted)
+                                .child(suggestion.reason.clone()),
+                        ),
+                )
+                .child(
+                    Button::new("start-form-apply-suggestion")
+                        .outline()
+                        .small()
+                        .label("Apply")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.apply_suggestion(window, cx)),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Starts from the selected agent's last model and effort and reads what it offers.
@@ -713,6 +863,7 @@ impl StartReviewForm {
 
 impl Render for StartReviewForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let suggestion = self.render_suggestion(cx);
         let detail = self.detail(cx);
         let settings = cx.stores().settings().read(cx);
         let agent = self.selected_agent(cx).cloned();
@@ -834,6 +985,7 @@ impl Render for StartReviewForm {
                     .child(Icon::new(IconName::Sparkles).text_color(cx.app_theme().accent))
                     .child(div().text_heading().child("Review with an agent")),
             )
+            .children(suggestion)
             .child(
                 h_flex()
                     .gap_3()

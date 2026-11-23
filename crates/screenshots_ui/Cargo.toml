@@ -29,6 +29,7 @@ theme_ui.workspace = true
 widgets_ui.workspace = true
 workspace_ui.workspace = true
 openai_account.workspace = true
+assist_ui.workspace = true
 
 [lints]
 workspace = true

@@ -34,8 +34,12 @@ theme_ui.workspace = true
 widgets_ui.workspace = true
 openai_account.workspace = true
 agent_review_ui.workspace = true
+assist_ui.workspace = true
 
 [dev-dependencies]
+triage_ui.workspace = true
+fixtures.workspace = true
+openai_account.workspace = true
 acp_client.workspace = true
 agent_review_ui.workspace = true
 triage.workspace = true

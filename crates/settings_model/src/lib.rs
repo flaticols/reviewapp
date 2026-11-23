@@ -417,6 +417,8 @@ pub struct Preferences {
     pub allow_read_only_commands: bool,
     /// The one-time "You're using your ChatGPT plan" message was shown.
     pub chatgpt_plan_welcomed: bool,
+    /// What ChatGPT does besides Codex reviews, all off until turned on.
+    pub chatgpt_assist: ChatGptAssistSettings,
     /// Lets agents use tools they report as reading or searching files without asking.
     /// Fetching from the network and running commands are not covered.
     pub allow_read_tools: bool,
@@ -604,6 +606,58 @@ impl Default for TriageSettings {
     }
 }
 
+/// The triage provider id that rates with ChatGPT instead of TypeSafe.
+pub const CHATGPT_TRIAGE_PROVIDER: &str = "chatgpt";
+
+/// What ChatGPT does on the reviewer's plan besides Codex reviews. Each feature runs only
+/// while on, and every call counts against `daily_cap`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ChatGptAssistSettings {
+    /// The model slug; `None` uses the first model the account lists.
+    pub model: Option<String>,
+    /// The reasoning effort; `None` uses the model's default.
+    pub effort: Option<String>,
+    /// Calls a day, across every feature.
+    pub daily_cap: u32,
+    /// Remove secrets, emails, URLs, hosts and logins on this Mac before text goes to
+    /// TypeSafe.
+    pub redact_for_jev: bool,
+    /// Have ChatGPT describe the change so TypeSafe sees no code at all.
+    pub describe_for_jev: bool,
+    /// Merge findings that several agents reported about the same problem.
+    pub merge_findings: bool,
+    /// Summarize what changed since the reviewer's last review.
+    pub push_digest: bool,
+    /// Offer to explain a failing check from its log.
+    pub explain_checks: bool,
+    /// Show a one-line summary under each pull request in the inbox.
+    pub inbox_summaries: bool,
+    /// Suggest an agent, model, effort and depth in Review with an agent.
+    pub suggest_review: bool,
+}
+
+impl Default for ChatGptAssistSettings {
+    fn default() -> Self {
+        Self {
+            model: None,
+            effort: None,
+            daily_cap: 50,
+            redact_for_jev: false,
+            describe_for_jev: false,
+            merge_findings: false,
+            push_digest: false,
+            explain_checks: false,
+            inbox_summaries: false,
+            suggest_review: false,
+        }
+    }
+}
+
+/// Daily call caps offered in Settings.
+pub const CHATGPT_DAILY_CAPS: [u32; 5] = [25, 50, 100, 200, 500];
+
 /// TypeSafe.ai settings besides the key, which lives in the Keychain.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -631,6 +685,7 @@ impl Default for Preferences {
             allow_read_only_commands: false,
             allow_read_tools: false,
             chatgpt_plan_welcomed: false,
+            chatgpt_assist: ChatGptAssistSettings::default(),
             agents_post_directly: false,
             share_discussion_with_agents: true,
             zed_command: "/usr/local/bin/zed".into(),

@@ -75,6 +75,55 @@ pub struct StartingData {
     pub chatgpt: Option<Arc<dyn ChatGptBackend>>,
 }
 
+/// What the sample ChatGPT account answers, by what it is asked, so every ChatGPT
+/// feature shows something without a real account.
+pub fn sample_chatgpt_answer(
+    request: &openai::ResponseRequest,
+) -> Result<String, openai::RespondError> {
+    let input: serde_json::Value =
+        serde_json::from_str(request.input.trim_end_matches("\n…(cut)")).unwrap_or_default();
+    let asked = |needle: &str| request.instructions.contains(needle);
+    let answer = if asked("rate an automated") {
+        serde_json::json!({ "severity": "major", "severity_confidence": 0.8, "category": "bug", "actionable": 0.9 })
+    } else if asked("label a code review thread") {
+        serde_json::json!({ "kind": "suggestion", "confidence": 0.7, "addressed": 0.2 })
+    } else if asked("You rate a pull request") {
+        serde_json::json!({ "kind": "feature", "kind_confidence": 0.8, "risk": "high", "risk_confidence": 0.7 })
+    } else if asked("Summarize what this pull request changes") {
+        let title = input["title"].as_str().unwrap_or("this pull request");
+        serde_json::json!({ "summary": format!("Summary: {title}.") })
+    } else if asked("these commits came after") {
+        serde_json::json!({ "digest": "The latest push reworks hunk anchoring; check the moved threads again." })
+    } else if asked("Explain why this CI check failed") {
+        serde_json::json!({ "summary": "A snapshot no longer matches the rendered thread.", "cause": "The new layout changed the snapshot.", "next_step": "Review the diff and update the snapshot." })
+    } else if asked("Group the ones that describe the same underlying problem") {
+        let ids: Vec<&str> = input["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|f| f["id"].as_str())
+            .collect();
+        serde_json::json!({ "groups": [ids] })
+    } else if asked("Pick how an AI agent should review") {
+        let codex = input["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|o| o["agent_id"] == "codex");
+        let model = codex
+            .and_then(|o| o["models"][0][0].as_str())
+            .unwrap_or_default();
+        serde_json::json!({ "agent_id": "codex", "model": model, "effort": "low", "thorough": false, "reason": "A focused change; a quick pass is enough." })
+    } else if asked("Rewrite this") {
+        serde_json::json!({ "description": "A change to how review threads are drawn." })
+    } else {
+        return Err(openai::RespondError::Other(
+            "The sample account has no answer for that.".into(),
+        ));
+    };
+    Ok(answer.to_string())
+}
+
 /// The ChatGPT account the sample workspace signs in to, with a few models.
 pub fn sample_chatgpt_status() -> openai::Status {
     let efforts = ["low", "medium", "high", "xhigh", "max", "ultra"];
@@ -105,9 +154,10 @@ pub fn sample_data(home: &Path) -> StartingData {
         settings_path: None,
         clone_statuses: sample.clone_statuses,
         cache: None,
-        chatgpt: Some(Arc::new(openai::ScriptedAccount::new(
-            sample_chatgpt_status(),
-        ))),
+        chatgpt: Some(Arc::new(
+            openai::ScriptedAccount::new(sample_chatgpt_status())
+                .with_responder(sample_chatgpt_answer),
+        )),
     }
 }
 
@@ -226,7 +276,8 @@ pub fn install_stores(data: StartingData, home: Option<PathBuf>, cx: &mut App) {
     let merge_queue = cx.new(|cx| app_state_ui::MergeQueue::new(source, settings.clone(), cx));
     let chatgpt = cx.new(|cx| app_state_ui::ChatGptStore::new(data.chatgpt, cx));
     app_state_ui::Stores::install(pull_requests, settings, merge_queue, chatgpt, cx);
-    triage_ui::TriageStore::install(triage_cache, cx);
+    triage_ui::TriageStore::install(triage_cache.clone(), cx);
+    assist_ui::AssistStore::install(triage_cache, cx);
 }
 
 #[cfg(test)]

@@ -198,7 +198,9 @@ dependencies = [
  "acp_client",
  "agent_registry",
  "app_state_ui",
+ "assist_ui",
  "async-channel",
+ "chatgpt_assist",
  "diff_model",
  "git_worktree",
  "gpui-kit",
@@ -426,6 +428,24 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "zbus",
+]
+
+[[package]]
+name = "assist_ui"
+version = "0.1.0"
+dependencies = [
+ "acp_client",
+ "app_state_ui",
+ "chatgpt_assist",
+ "gpui-kit",
+ "openai_account",
+ "pr_model",
+ "review_model",
+ "serde",
+ "serde_json",
+ "settings_model",
+ "triage",
+ "triage_ui",
 ]
 
 [[package]]
@@ -1067,10 +1087,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "chatgpt_assist"
+version = "0.1.0"
+dependencies = [
+ "openai_account",
+ "regex",
+ "serde",
+ "serde_json",
+ "smol",
+ "triage",
+]
+
+[[package]]
 name = "check_log_ui"
 version = "0.1.0"
 dependencies = [
  "app_state_ui",
+ "assist_ui",
  "gpui-kit",
  "pr_model",
  "review_model",
@@ -6605,6 +6638,7 @@ name = "pr_list_ui"
 version = "0.1.0"
 dependencies = [
  "app_state_ui",
+ "assist_ui",
  "fixtures",
  "gpui-kit",
  "pr_actions_ui",
@@ -7224,6 +7258,7 @@ version = "0.1.0"
 dependencies = [
  "agent_review_ui",
  "app_state_ui",
+ "assist_ui",
  "check_log_ui",
  "diff_model",
  "diff_view_ui",
@@ -7616,6 +7651,7 @@ dependencies = [
  "agent_review_ui",
  "anyhow",
  "app_state_ui",
+ "assist_ui",
  "async-channel",
  "check_log_ui",
  "fixtures",
@@ -7901,6 +7937,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "settings_chatgpt_ui"
+version = "0.1.0"
+dependencies = [
+ "app_state_ui",
+ "assist_ui",
+ "gpui-kit",
+ "openai_account",
+ "settings_model",
+ "theme_ui",
+ "widgets_ui",
+]
+
+[[package]]
 name = "settings_keyboard_ui"
 version = "0.1.0"
 dependencies = [
@@ -7952,6 +8001,7 @@ dependencies = [
  "settings_accounts_ui",
  "settings_agents_ui",
  "settings_appearance_ui",
+ "settings_chatgpt_ui",
  "settings_keyboard_ui",
  "settings_repositories_ui",
  "settings_triage_ui",
@@ -10868,6 +10918,7 @@ dependencies = [
  "acp_client",
  "agent_review_ui",
  "app_state_ui",
+ "assist_ui",
  "async-channel",
  "chrome_ui",
  "clone_discovery",
