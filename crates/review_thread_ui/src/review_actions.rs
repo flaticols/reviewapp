@@ -1,5 +1,5 @@
 use app_state_ui::StoresExt as _;
-use app_state_ui::actions::{SubmitReview, ToggleFocusMode};
+use app_state_ui::actions::{Refresh, SubmitReview, ToggleFocusMode};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
@@ -58,8 +58,32 @@ fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
+impl ReviewThreadView {
+    /// Fetches the pull request again, unless a refresh is already running, and says so
+    /// if GitHub doesn't answer.
+    pub(crate) fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let store = cx.stores().pull_requests().clone();
+        if store.read(cx).is_refreshing(&self.key) {
+            return;
+        }
+        let refresh = store.update(cx, |store, cx| store.refresh_detail(&self.key, cx));
+        cx.spawn_in(window, async move |_, cx| {
+            if let Err(error) = refresh.await {
+                cx.update(|window, cx| {
+                    window.push_notification(
+                        Notification::error(format!("Couldn’t refresh: {error}")),
+                        cx,
+                    )
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+}
+
 /// The review's actions for the title bar: the pending review's size with Discard,
-/// Approve, Submit review, and focus mode.
+/// Approve, Submit review, Refresh, and focus mode.
 #[derive(IntoElement)]
 pub struct ReviewActions {
     view: Entity<ReviewThreadView>,
@@ -74,8 +98,9 @@ impl ReviewActions {
 
 impl RenderOnce for ReviewActions {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let refresh = refresh_button(&self.view, cx);
         let Some(detail) = self.view.read(cx).detail.clone() else {
-            return h_flex();
+            return h_flex().child(refresh);
         };
         let merge_form = self.view.update(cx, |view, cx| view.merge_form(window, cx));
         let summary = PendingSummary::of(&detail);
@@ -126,8 +151,26 @@ impl RenderOnce for ReviewActions {
                     submit_view.update(cx, |this, cx| this.open_submit_review(None, window, cx))
                 }),
             )
+            .child(refresh.ml_1())
             .child(focus_button(cx))
     }
+}
+
+/// Refresh, which spins while the pull request is fetched again.
+fn refresh_button(view: &Entity<ReviewThreadView>, cx: &App) -> Button {
+    let refreshing = cx
+        .stores()
+        .pull_requests()
+        .read(cx)
+        .is_refreshing(view.read(cx).key());
+    let view = view.clone();
+    Button::new("refresh-pull-request")
+        .ghost()
+        .small()
+        .icon(IconName::RefreshCw)
+        .loading(refreshing)
+        .tooltip_with_action("Refresh", &Refresh, None)
+        .on_click(move |_, window, cx| view.update(cx, |this, cx| this.refresh(window, cx)))
 }
 
 /// Focus mode, which hides both sidebars. On reads as full-strength ink, off as dimmed;
@@ -138,7 +181,6 @@ fn focus_button(cx: &App) -> Button {
     Button::new("toggle-focus")
         .ghost()
         .small()
-        .ml_1()
         .icon(
             Icon::new(if focused {
                 IconName::Minimize2

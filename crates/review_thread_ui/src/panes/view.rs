@@ -16,7 +16,7 @@ use gpui_kit::component::tree::{TreeEvent, TreeState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, CursorStyle, DragMoveEvent, Empty, Entity,
     EntityId, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
     relative,
 };
@@ -54,7 +54,6 @@ impl Render for SplitDrag {
 /// One pull request's review, split into panes.
 pub struct ReviewPanes {
     key: PullRequestKey,
-    back_label: SharedString,
     tree: PaneTree<Entity<ReviewThreadView>>,
     focused: usize,
     zoomed: bool,
@@ -85,14 +84,8 @@ impl Focusable for ReviewPanes {
 
 impl ReviewPanes {
     /// Opens the review of `key` as one pane, then as the layout saved for it, if any.
-    pub fn new(
-        key: PullRequestKey,
-        back_label: impl Into<SharedString>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let back_label = back_label.into();
-        let first = new_pane(&key, &back_label, PaneState::default(), true, window, cx);
+    pub fn new(key: PullRequestKey, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let first = new_pane(&key, PaneState::default(), true, window, cx);
         let load = cx
             .stores()
             .pull_requests()
@@ -127,7 +120,6 @@ impl ReviewPanes {
         ];
         let mut panes = Self {
             key,
-            back_label,
             tree: PaneTree::Leaf(first.clone()),
             focused: 0,
             zoomed: false,
@@ -240,7 +232,7 @@ impl ReviewPanes {
     pub fn split(&mut self, axis: SplitAxis, window: &mut Window, cx: &mut Context<Self>) {
         self.restored = true;
         let state = self.focused_view().read(cx).pane_state();
-        let pane = new_pane(&self.key, &self.back_label, state, false, window, cx);
+        let pane = new_pane(&self.key, state, false, window, cx);
         self.watch(&pane, window, cx);
         self.focused = self.tree.split(self.focused, axis, pane);
         self.zoomed = false;
@@ -322,7 +314,7 @@ impl ReviewPanes {
         }
         let mut made = vec![first];
         for state in leaves {
-            made.push(new_pane(&self.key, &self.back_label, state.clone(), false, window, cx));
+            made.push(new_pane(&self.key, state.clone(), false, window, cx));
         }
         for pane in &made[1..] {
             self.watch(pane, window, cx);
@@ -482,7 +474,6 @@ impl ReviewPanes {
 /// A pane for `key` that draws no inspector, as the panes share one.
 fn new_pane(
     key: &PullRequestKey,
-    back_label: &SharedString,
     state: PaneState,
     diffs_locally: bool,
     window: &mut Window,
@@ -491,7 +482,6 @@ fn new_pane(
     cx.new(|cx| {
         let mut pane = ReviewThreadView::new_pane(
             key.clone(),
-            back_label.clone(),
             state,
             diffs_locally,
             window,

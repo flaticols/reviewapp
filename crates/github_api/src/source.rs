@@ -174,7 +174,7 @@ struct CheckProgression {
 /// running checks can be scripted to finish after a delay.
 pub struct FixtureSource {
     pull_requests: Mutex<Vec<PullRequest>>,
-    details: HashMap<PullRequestKey, PullRequestDetail>,
+    details: Mutex<HashMap<PullRequestKey, PullRequestDetail>>,
     submitted: Mutex<Vec<(PullRequestKey, ReviewSubmission)>>,
     progressions: Mutex<Vec<CheckProgression>>,
     /// Closes, reopens and review requests, as `close #482`, `request #482 tanya`.
@@ -192,10 +192,12 @@ impl FixtureSource {
     pub fn new(pull_requests: Vec<PullRequest>, details: Vec<PullRequestDetail>) -> Self {
         Self {
             pull_requests: Mutex::new(pull_requests),
-            details: details
-                .into_iter()
-                .map(|detail| (detail.summary.key.clone(), detail))
-                .collect(),
+            details: Mutex::new(
+                details
+                    .into_iter()
+                    .map(|detail| (detail.summary.key.clone(), detail))
+                    .collect(),
+            ),
             submitted: Mutex::new(Vec::new()),
             progressions: Mutex::new(Vec::new()),
             actions: Mutex::new(Vec::new()),
@@ -217,6 +219,13 @@ impl FixtureSource {
         }
     }
 
+    /// Serves `detail` for its pull request from now on, as when it changes on GitHub.
+    pub fn set_detail(&self, detail: PullRequestDetail) {
+        if let Ok(mut details) = self.details.lock() {
+            details.insert(detail.summary.key.clone(), detail);
+        }
+    }
+
     /// Makes merge status requests fail while `fail` is set.
     pub fn fail_merge_statuses(&self, fail: bool) {
         self.fail_merge_statuses.store(fail, Ordering::Relaxed);
@@ -231,7 +240,8 @@ impl FixtureSource {
 
     /// The merge status the sample implies: its merge facts, state and CI.
     fn sample_merge_status(&self, key: &PullRequestKey) -> Option<MergeStatus> {
-        let detail = self.details.get(key)?;
+        let details = self.details.lock().ok()?;
+        let detail = details.get(key)?;
         let mut status = MergeStatus::new(key.clone(), detail.summary.state, detail.merge.clone()?);
         status.required_checks = match detail.summary.ci {
             Some(CheckStatus::Failed) => CheckStatus::Failed,
@@ -294,7 +304,13 @@ impl PullRequestSource for FixtureSource {
     }
 
     fn detail(&self, key: &PullRequestKey) -> Result<PullRequestDetail, ApiError> {
-        let mut detail = self.details.get(key).cloned().ok_or_else(|| {
+        let served = self
+            .details
+            .lock()
+            .map_err(|_| ApiError::new("Couldn’t read the pull request."))?
+            .get(key)
+            .cloned();
+        let mut detail = served.ok_or_else(|| {
             ApiError::new(format!("{}#{} wasn’t found.", key.repo(), key.number()))
         })?;
         let progressions = self
@@ -420,8 +436,11 @@ impl PullRequestSource for FixtureSource {
     ) -> Result<Vec<diff_model::FileDiff>, ApiError> {
         // The sample has no history of its own: a commit shows the files of the pull
         // request it belongs to, minus the last, so the view visibly changes.
-        let detail = self
+        let details = self
             .details
+            .lock()
+            .map_err(|_| ApiError::new("Couldn’t read the pull requests."))?;
+        let detail = details
             .values()
             .find(|detail| {
                 detail.summary.key.repo() == repo
@@ -436,8 +455,11 @@ impl PullRequestSource for FixtureSource {
     }
 
     fn assignable_users(&self, repo: &RepoSlug) -> Result<Vec<Actor>, ApiError> {
-        let mut people: Vec<Actor> = self
+        let details = self
             .details
+            .lock()
+            .map_err(|_| ApiError::new("Couldn’t read the pull requests."))?;
+        let mut people: Vec<Actor> = details
             .values()
             .filter(|detail| detail.summary.key.repo() == repo)
             .flat_map(|detail| detail.reviewers.iter().map(|r| r.actor.clone()))

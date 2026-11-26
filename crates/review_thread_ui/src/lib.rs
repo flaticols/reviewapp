@@ -24,7 +24,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use app_state_ui::actions::{
-    CheckOut, GoBack, OpenInZed, ReviewWithAgent, SubmitComment, SubmitReview,
+    CheckOut, GoBack, OpenInZed, Refresh, ReviewWithAgent, SubmitComment, SubmitReview,
 };
 use app_state_ui::{DetailState, PullRequestStore, PullRequestStoreEvent, StoresExt as _};
 use diff_view_ui::{COLLAPSE_THRESHOLD, CodeScroll, DiffMode, LongLines};
@@ -219,7 +219,6 @@ pub enum ReviewThreadEvent {
 /// The review screen for one pull request.
 pub struct ReviewThreadView {
     key: PullRequestKey,
-    back_label: SharedString,
     focus_handle: FocusHandle,
     detail: Option<Rc<PullRequestDetail>>,
     load_error: Option<SharedString>,
@@ -287,21 +286,9 @@ impl Focusable for ReviewThreadView {
 }
 
 impl ReviewThreadView {
-    /// Opens the thread for `key`; `back_label` names the list the Back button returns to.
-    pub fn new(
-        key: PullRequestKey,
-        back_label: impl Into<SharedString>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        Self::new_pane(
-            key,
-            back_label.into(),
-            PaneState::default(),
-            true,
-            window,
-            cx,
-        )
+    /// Opens the thread for `key`.
+    pub fn new(key: PullRequestKey, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_pane(key, PaneState::default(), true, window, cx)
     }
 
     /// Opens one pane of the thread for `key`, showing what `state` says once the review
@@ -309,7 +296,6 @@ impl ReviewThreadView {
     #[doc(hidden)]
     pub fn new_pane(
         key: PullRequestKey,
-        back_label: SharedString,
         state: PaneState,
         diffs_locally: bool,
         window: &mut Window,
@@ -369,7 +355,6 @@ impl ReviewThreadView {
         });
         let mut view = Self {
             key,
-            back_label,
             focus_handle: cx.focus_handle(),
             detail: None,
             load_error: None,
@@ -1163,6 +1148,7 @@ impl Render for ReviewThreadView {
                 }
                 cx.emit(ReviewThreadEvent::Back)
             }))
+            .on_action(cx.listener(|this, _: &Refresh, window, cx| this.refresh(window, cx)))
             .on_action(cx.listener(|this, _: &OpenInZed, window, cx| {
                 this.open_in_zed(None, None, window, cx)
             }))

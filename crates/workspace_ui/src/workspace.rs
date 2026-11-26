@@ -559,8 +559,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let back_label = self.pull_request_list.read(cx).title(cx);
-        let review = cx.new(|cx| ReviewPanes::new(key, back_label, window, cx));
+        let review = cx.new(|cx| ReviewPanes::new(key, window, cx));
         let subscription = cx.subscribe_in(
             &review,
             window,
@@ -680,7 +679,16 @@ impl Workspace {
             Route::Review(panes) => {
                 let view = panes.read(cx).focused_view();
                 let layout = review_thread_ui::ReviewLayout::get(cx);
+                let workspace = self.entity.clone();
                 title_bar = title_bar
+                    .on_back(
+                        self.pull_request_list.read(cx).title(cx),
+                        move |_, window, cx| {
+                            if let Some(workspace) = workspace.upgrade() {
+                                workspace.update(cx, |this, cx| this.show_list(window, cx));
+                            }
+                        },
+                    )
                     .sidebar_open(layout.outline)
                     .inspector_open(layout.inspector)
                     .title(review_thread_ui::PullRequestTitle::new(view.clone()))

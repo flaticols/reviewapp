@@ -9,8 +9,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    App, ClipboardItem, Entity, FontWeight, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, Styled as _, Window, div, rems,
+    App, ClipboardItem, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, div, rems,
 };
 use pr_model::PullRequestState;
 use theme_ui::TypographyExt as _;
@@ -74,6 +75,9 @@ impl RenderOnce for PullRequestTitle {
                 )
                 .child(
                     div()
+                        .id("pull-request-title-text")
+                        .aria_label(title.clone())
+                        .test_support()
                         .max_w(rems(28.))
                         .truncate()
                         .font_weight(FontWeight::MEDIUM)

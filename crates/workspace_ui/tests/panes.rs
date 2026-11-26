@@ -40,7 +40,7 @@ fn open_pane(
     let mut pane = None;
     let handle = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
         let view = cx.new(|cx| {
-            ReviewThreadView::new_pane(featured(), "Review requests".into(), state, true, window, cx)
+            ReviewThreadView::new_pane(featured(), state, true, window, cx)
         });
         pane = Some(view.clone());
         Root::new(view, window, cx)
@@ -102,7 +102,7 @@ fn open_panes(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<ReviewPanes>)
 fn new_panes(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<ReviewPanes>) {
     let mut panes = None;
     let handle = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
-        let view = cx.new(|cx| ReviewPanes::new(featured(), "Review requests", window, cx));
+        let view = cx.new(|cx| ReviewPanes::new(featured(), window, cx));
         panes = Some(view.clone());
         Root::new(view, window, cx)
     });
@@ -235,7 +235,7 @@ fn a_late_saved_layout_does_not_replace_a_split_made_meanwhile(cx: &mut TestAppC
     press(window, &["ctrl-b", "%", "ctrl-b", "\""], cx);
     let mut reopened = None;
     cx.open_window(size(px(1440.), px(900.)), |window, cx| {
-        let view = cx.new(|cx| ReviewPanes::new(featured(), "Review requests", window, cx));
+        let view = cx.new(|cx| ReviewPanes::new(featured(), window, cx));
         view.update(cx, |panes, cx| panes.split(SplitAxis::SideBySide, window, cx));
         reopened = Some(view.clone());
         Root::new(view, window, cx)

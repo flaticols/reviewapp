@@ -1,5 +1,6 @@
 //! The pull request list keeps itself current: it syncs every 5 minutes, and when the
-//! window comes back to the front a minute or more after the last sync.
+//! window comes back to the front a minute or more after the last sync. An open pull
+//! request is fetched again when asked.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -55,6 +56,18 @@ fn row_shown(window: AnyWindowHandle, cx: &mut TestAppContext) -> bool {
     .unwrap()
 }
 
+/// The open pull request's title as the title bar paints it.
+fn title_shown(window: AnyWindowHandle, cx: &mut TestAppContext) -> Option<String> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find("pull-request-title-text")
+            .filter(|title| title.visible())
+            .and_then(|title| title.label().map(|label| label.to_string()))
+    })
+    .unwrap()
+}
+
 fn leave_and_come_back(window: AnyWindowHandle, away: Duration, cx: &mut TestAppContext) {
     VisualTestContext::from_window(window, cx).deactivate_window();
     cx.executor().advance_clock(away);
@@ -95,5 +108,48 @@ fn coming_back_within_a_minute_keeps_the_list(cx: &mut TestAppContext) {
     assert!(
         row_shown(window, cx),
         "a quick switch away and back doesn't sync again"
+    );
+}
+
+#[gpui_kit::test]
+fn refresh_in_a_pull_request_shows_what_changed_on_github(cx: &mut TestAppContext) {
+    let (window, source) = open(cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let before = title_shown(window, cx);
+    assert!(
+        before.is_some(),
+        "the first review request opens with its title"
+    );
+
+    let key = PullRequestKey::new(RepoSlug::new("flaticols", "switchfold"), 482);
+    let mut renamed = fixtures::sample(Timestamp::now(), &PathBuf::from("/Users/test"))
+        .details
+        .into_iter()
+        .find(|detail| detail.summary.key == key)
+        .expect("the sample has #482");
+    renamed.summary.title = "Renamed on GitHub".into();
+    source.set_detail(renamed);
+    cx.run_until_parked();
+    assert_eq!(
+        title_shown(window, cx),
+        before,
+        "an open pull request isn't fetched again by itself"
+    );
+
+    cx.update_window(window, |_, window, cx| {
+        window.click("refresh-pull-request", cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        title_shown(window, cx).as_deref(),
+        Some("Renamed on GitHub"),
+        "Refresh shows the title GitHub has now"
     );
 }

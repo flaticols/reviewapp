@@ -552,6 +552,54 @@ fn the_title_bar_holds_the_only_inspector_toggle_at_its_right_end(cx: &mut TestA
     }
 }
 
+#[gpui_kit::test]
+fn back_sits_after_the_traffic_lights_and_returns_to_the_list(cx: &mut TestAppContext) {
+    let (window, workspace) = open_featured(cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("toggle-sidebar", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!on_screen(window, "outline"), "the left sidebar is hidden");
+        assert!(
+            on_screen(window, "back"),
+            "a review shows Back with its left sidebar hidden"
+        );
+        let back = window.find("back").bounds();
+        assert!(
+            back.bottom() <= theme_ui::TITLE_BAR_HEIGHT,
+            "Back is in the title bar: {back:?}"
+        );
+        assert!(
+            back.left() >= px(70.) && back.left() < px(100.),
+            "Back comes right after the traffic lights: {back:?}"
+        );
+        assert!(
+            back.right() <= window.find("toggle-sidebar").bounds().left(),
+            "Back comes before the sidebar toggle: {back:?}"
+        );
+        window.click("back", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            on_screen(window, "flaticols/switchfold#482"),
+            "Back returns to the pull request list"
+        );
+        assert!(
+            !on_screen(window, "back"),
+            "the list has nowhere to go back to"
+        );
+    })
+    .unwrap();
+    assert_eq!(cx.update(|cx| workspace.read(cx).reviewing(cx)), None);
+}
+
 /// Whether `id` was painted inside the window in the last frame.
 fn on_screen(window: &gpui_kit::Window, id: impl Into<gpui_kit::ElementId>) -> bool {
     window.try_find(id).is_some_and(|element| element.visible())

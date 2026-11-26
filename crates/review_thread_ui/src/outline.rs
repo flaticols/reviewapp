@@ -2,9 +2,7 @@ use gpui_kit::assets::IconName;
 use std::collections::HashSet;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
+    ActiveTheme as _, Icon, Sizable as _, h_flex,
     list::ListItem,
     tree::{TreeItem, TreeState, tree},
     v_flex,
@@ -18,7 +16,7 @@ use review_model::{FindingState, PullRequestDetail};
 use theme_ui::TypographyExt as _;
 use widgets_ui::{Counter, SectionHeader, StatusTag};
 
-use crate::{ReviewThreadEvent, ReviewThreadView, filters};
+use crate::{ReviewThreadView, filters};
 
 impl ReviewThreadView {
     pub(crate) fn render_outline(
@@ -213,18 +211,6 @@ impl ReviewThreadView {
             .p_2()
             .gap_0p5()
             .bg(cx.theme().sidebar)
-            .child(
-                h_flex().child(
-                    Button::new("back")
-                        .ghost()
-                        .small()
-                        .icon(IconName::ArrowLeft)
-                        .label(self.back_label.clone())
-                        .tooltip("Back to pull requests")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ReviewThreadEvent::Back))),
-                ),
-            )
-            .child(div().h_2())
             .child(SectionHeader::new(format!(
                 "Files · {viewed} of {} viewed",
                 detail.files.len()

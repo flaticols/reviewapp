@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use app_state_ui::actions::{ToggleInspector, ToggleSidebar};
+use app_state_ui::actions::{GoBack, ToggleInspector, ToggleSidebar};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, TitleBar,
@@ -35,11 +35,13 @@ pub fn window_options(cx: &App) -> WindowOptions {
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// The title bar: sidebar toggle, the current repository, the current screen's actions,
-/// the signed-in account and, on screens with a right sidebar, its toggle.
+/// The title bar: Back on screens opened from a list, sidebar toggle, the current
+/// repository, the current screen's actions, the signed-in account and, on screens with a
+/// right sidebar, its toggle.
 #[derive(IntoElement)]
 pub struct AppTitleBar {
     location: SharedString,
+    back: Option<(SharedString, ClickHandler)>,
     show_sidebar_toggle: bool,
     sidebar_open: bool,
     inspector_open: Option<bool>,
@@ -65,6 +67,7 @@ impl AppTitleBar {
     pub fn new(location: impl Into<SharedString>) -> Self {
         Self {
             location: location.into(),
+            back: None,
             show_sidebar_toggle: true,
             sidebar_open: false,
             inspector_open: None,
@@ -81,6 +84,17 @@ impl AppTitleBar {
     /// notifications button.
     pub fn reviews(mut self, progress: ReviewProgress) -> Self {
         self.reviews = Some(progress).filter(|progress| progress.running > 0);
+        self
+    }
+
+    /// Shows Back as the bar's first item, after the traffic lights. `list` names where it
+    /// returns to, such as `Review requests`.
+    pub fn on_back(
+        mut self,
+        list: impl Into<SharedString>,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.back = Some((list.into(), Rc::new(handler)));
         self
     }
 
@@ -143,6 +157,16 @@ impl RenderOnce for AppTitleBar {
             .flex_1()
             .min_w_0()
             .gap_2()
+            .when_some(self.back, |this, (list, handler)| {
+                this.child(
+                    Button::new("back")
+                        .ghost()
+                        .small()
+                        .icon(IconName::ArrowLeft)
+                        .tooltip_with_action(format!("Back to {list}"), &GoBack, None)
+                        .on_click(move |event, window, cx| handler(event, window, cx)),
+                )
+            })
             .when(self.show_sidebar_toggle, |this| {
                 this.child(
                     Button::new("toggle-sidebar")

@@ -84,6 +84,8 @@ pub struct PullRequestStore {
     assignable: HashMap<RepoSlug, Vec<Actor>>,
     /// Check logs being fetched, by pull request and check id.
     log_requests: HashSet<(PullRequestKey, String)>,
+    /// Pull requests being fetched again because someone asked.
+    refreshing: HashSet<PullRequestKey>,
     _clock: Task<()>,
     _check_poll: Task<()>,
     _list_sync: Task<()>,
@@ -155,6 +157,7 @@ impl PullRequestStore {
             view_states: HashMap::new(),
             view_saves: HashMap::new(),
             log_requests: HashSet::new(),
+            refreshing: HashSet::new(),
             _clock: clock,
             _check_poll: check_poll,
             _list_sync: list_sync,
@@ -841,12 +844,45 @@ impl PullRequestStore {
     /// Fetches `key` again and replaces what is shown, keeping what only exists here,
     /// as after merging or updating its branch.
     pub fn reload_detail(&mut self, key: &PullRequestKey, cx: &mut Context<Self>) {
+        self.fetch_again(key, cx).detach();
+    }
+
+    /// Reloads `key` as [`Self::reload_detail`] does, for a refresh someone asked for:
+    /// [`Self::is_refreshing`] holds until GitHub answers, and its error is returned.
+    pub fn refresh_detail(
+        &mut self,
+        key: &PullRequestKey,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), ApiError>> {
+        self.refreshing.insert(key.clone());
+        cx.notify();
+        let fetch = self.fetch_again(key, cx);
+        let key = key.clone();
+        cx.spawn(async move |this, cx| {
+            let result = fetch.await;
+            this.update(cx, |this, cx| {
+                this.refreshing.remove(&key);
+                cx.notify();
+            })
+            .ok();
+            result
+        })
+    }
+
+    /// Whether [`Self::refresh_detail`] is still fetching `key`.
+    pub fn is_refreshing(&self, key: &PullRequestKey) -> bool {
+        self.refreshing.contains(key)
+    }
+
+    fn fetch_again(
+        &mut self,
+        key: &PullRequestKey,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), ApiError>> {
         let (fetch, checks) = self.fetch_detail_and_checks(key, cx);
         let key = key.clone();
         cx.spawn(async move |this, cx| {
-            let Ok(mut fresh) = fetch.await else {
-                return;
-            };
+            let mut fresh = fetch.await?;
             this.update(cx, |this, cx| {
                 if let Some(DetailState::Loaded(current)) = this.details.get(&key) {
                     carry_local(&mut fresh, current);
@@ -860,8 +896,8 @@ impl PullRequestStore {
                 cx.notify();
             })
             .ok();
+            Ok(())
         })
-        .detach();
     }
 
     /// The loaded merge facts of `key`, or an error saying they aren't known yet.
