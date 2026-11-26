@@ -1,33 +1,30 @@
 {
   "fill" : {
-    "automatic-gradient" : "extended-srgb:0.20784,0.45490,0.94118,1.00000"
+    "automatic-gradient" : "extended-srgb:0.184,0.420,0.918,1"
   },
   "groups" : [
     {
       "layers" : [
         {
-          "image-name" : "branch.svg",
-          "name" : "branch"
+          "image-name" : "2-trunk.svg",
+          "name" : "2-trunk"
         }
       ],
       "shadow" : {
         "kind" : "neutral",
-        "opacity" : 0.4
+        "opacity" : 0.45
       },
       "translucency" : {
         "enabled" : false,
         "value" : 0.5
-      }
+      },
+      "specular-highlight-placement" : "automatic"
     },
     {
       "layers" : [
         {
-          "image-name" : "fold.svg",
-          "name" : "fold"
-        },
-        {
-          "image-name" : "page.svg",
-          "name" : "page"
+          "image-name" : "1-branch.svg",
+          "name" : "1-branch"
         }
       ],
       "shadow" : {
@@ -36,8 +33,13 @@
       },
       "translucency" : {
         "enabled" : true,
-        "value" : 0.3
-      }
+        "value" : 0.4
+      },
+      "specular-highlight-placement" : "automatic",
+      "refractivity" : true,
+      "refractivity-strength" : 0.5,
+      "refractivity-depth" : 0.5,
+      "blur-material" : 0.4
     }
   ],
   "supported-platforms" : {
